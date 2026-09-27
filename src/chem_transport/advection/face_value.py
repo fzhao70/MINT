@@ -1,0 +1,178 @@
+"""Shared primitives of the Walcek (2000) monotone flux-form scheme.
+
+Reference: Walcek, C. J., *Minor flux adjustment near mixing ratio extremes
+for simplified yet highly accurate monotonic calculation of tracer advection*,
+JGR **105**(D7), 9335-9348, 2000. The implementation follows REAM's
+``advection.cpp`` line by line; every function below names the C lines it
+mirrors.
+
+The key simplification exploited here: **both sweep directions of both kernels
+use the same face interpolation** once it is written in terms of the upwind and
+downwind neighbours rather than fixed ``i-1``/``i+1``. That symmetry only holds
+because of the hand-applied sign correction at ``advection.cpp:121`` and
+``advection.cpp:259`` ("modified by Jianfeng Li"); the original lines, still
+present commented out, copy-pasted the positive-wind gradient into the
+negative-wind branch. See the README's Deviations section -- the symmetry of this
+module is itself the argument that the correction is right, and
+``tests/test_walcek_reference.py`` pins it so it cannot silently revert.
+"""
+
+from __future__ import annotations
+
+import jax.numpy as jnp
+from jax import lax
+
+__all__ = ["bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
+
+
+def mass_change(qn, ps1, q0, ps0):
+    """``qn*ps1 - q0*ps0``, with the two products forced to round first.
+
+    This is the flux increment of both sweeps of both kernels, and it is a
+    cancellation: the products are O(q*ps) while their difference is the small
+    amount of mass the cell gained or lost. XLA contracts ``a*b - c*d`` into
+    ``fma(a, b, -(c*d))``, which leaves the first product **unrounded** and so
+    returns that product's rounding error instead of zero when the two
+    products are in fact identical. The symptom is a constant field under zero
+    wind producing a drifting nonzero flux (a running sum of ~1 ulp per cell)
+    where the C reference, compiled ``-ffp-contract=off``, returns exactly
+    zero. ``optimization_barrier`` stops the contraction without changing the
+    algebra, so the subtraction is exact by Sterbenz whenever the operands are
+    close -- which is the case that matters.
+
+    Note the argument order matches the C's ``QN(I)*PS1(I) - Q0(I)*PS0(I)``
+    (``advection.cpp:113``); the forward sweep's ``(Q0*PS0 - QN*PS1)`` is the
+    negation of this, taken at the call site.
+    """
+    a = qn * ps1
+    b = q0 * ps0
+    a, b = lax.optimization_barrier((a, b))
+    return a - b
+
+
+def bracket(x, a, b):
+    """Clip ``x`` into the interval spanned by ``a`` and ``b``.
+
+    Mirrors ``min(max(CF, min(Q0(I), Q0(I+1))), max(Q0(I), Q0(I+1)))``
+    (``advection.cpp:91``) in the same operation order.
+    """
+    return jnp.minimum(jnp.maximum(x, jnp.minimum(a, b)), jnp.maximum(a, b))
+
+
+def clamp(lo, hi, x):
+    """Mirrors ``max(VCMIN(I), min(VCMAX(I), x))`` (``advection.cpp:92``).
+
+    Argument order follows the C so the call sites read the same way. ``lo``
+    and ``hi`` come from :func:`upwind_bounds`, which guarantees ``lo <= hi``.
+    """
+    return jnp.maximum(lo, jnp.minimum(hi, x))
+
+
+def face_value(q_c, q_up, q_dn, x1, imxmn_up, imxmn_dn):
+    """Walcek's limited outflow-face mixing ratio (C ``CF1``).
+
+    Parameters
+    ----------
+    q_c : array
+        The cell's own mixing ratio, ``Q0(I)``.
+    q_up, q_dn : array
+        The **upwind** and **downwind** neighbours in the direction of flow
+        through the outflow face. For the positive sweep that is
+        ``Q0(I-1)``/``Q0(I+1)``; for the negative sweep ``Q0(I+1)``/``Q0(I-1)``.
+    x1 : array
+        Courant number of the outflow face, always non-negative (the negative
+        sweep passes ``dt*|u|/dx``).
+    imxmn_up, imxmn_dn : array of bool
+        Local-extremum flags of those same two neighbours.
+
+    Notes
+    -----
+    The C applies two conditional overwrites in a fixed order
+    (``advection.cpp:88-90``)::
+
+        CF = Q0(I) + X1N
+        if (IMXMN(upwind))   CF = Q0(I) + max(1.5, 1.2 + 0.6*X1) * X1N
+        if (IMXMN(downwind)) CF = Q0(I) + (1.75 - 0.45*X1)       * X1N
+
+    so when **both** neighbours are flagged the downwind coefficient wins. The
+    nested ``where`` reproduces that precedence; flattening it into a single
+    two-way select would silently change results at adjacent extrema.
+
+    The C evaluates ``X1N`` and the widened ``CF`` in double (the literals
+    ``1.``, ``1.5``, ``1.2``, ``1.75`` are doubles, which promotes the whole
+    expression) before rounding back into a ``float`` variable. Here the
+    arithmetic stays in the input dtype throughout, which is the intended
+    behaviour for a float32 GPU path and costs about one ulp per operation
+    against the C reference.
+    """
+    x1n = (1.0 - x1) * (q_dn - q_up) / 4.0
+    coef = jnp.where(
+        imxmn_dn,
+        1.75 - 0.45 * x1,
+        jnp.where(imxmn_up, jnp.maximum(1.5, 1.2 + 0.6 * x1), 1.0),
+    )
+    return bracket(q_c + coef * x1n, q_c, q_dn)
+
+
+def extremum_flags(q, first, last):
+    """``IMXMN`` over cells ``first..last`` inclusive, zero-based.
+
+    Mirrors ``advection.cpp:66`` / ``advection.cpp:210``. Cells outside the
+    swept range keep the array's ``false`` initialisation, which matters: the
+    sweeps read ``IMXMN(I-1)`` and ``IMXMN(I+1)``, so the first and last
+    entries are genuinely consulted and must be ``False`` rather than computed.
+
+    Returns an array of the same leading length as ``q``.
+    """
+    q_c = q[first : last + 1]
+    q_m = q[first - 1 : last]
+    q_p = q[first + 1 : last + 2]
+    inner = (q_c >= jnp.maximum(q_m, q_p)) | (q_c <= jnp.minimum(q_m, q_p))
+    return _pad_to(inner, q.shape, first, last, fill=False)
+
+
+def upwind_bounds(q, u, first, last):
+    """``VCMAX``/``VCMIN`` over cells ``first..last`` inclusive, zero-based.
+
+    Mirrors ``advection.cpp:67-73`` / ``advection.cpp:211-217``::
+
+        CK1 = CK2 = Q0(I)
+        if (U(I+1) < 0)  CK1 = Q0(I+1)
+        if (U(I)  >= 0)  CK2 = Q0(I-1)
+        VCMAX(I) = max(Q0(I), max(CK1, CK2))
+        VCMIN(I) = min(Q0(I), min(CK1, CK2))
+
+    These bounds are built from **concentrations only** and know nothing about
+    the pressure change across the step, which is why they can clip away the
+    mass-conserving update ``q*PS0/PS1`` and why ``ALPHA`` is structurally
+    necessary at the ``ADVECT`` level. See the README's scheme summary.
+
+    ``u`` is indexed by face: ``u[i]`` is the face between cells ``i-1`` and
+    ``i``, so cell ``i`` has faces ``u[i]`` and ``u[i+1]``.
+    """
+    q_c = q[first : last + 1]
+    q_m = q[first - 1 : last]
+    q_p = q[first + 1 : last + 2]
+    u_i = u[first : last + 1]
+    u_ip = u[first + 1 : last + 2]
+
+    ck1 = jnp.where(u_ip < 0, q_p, q_c)
+    ck2 = jnp.where(u_i >= 0, q_m, q_c)
+    vcmax = jnp.maximum(q_c, jnp.maximum(ck1, ck2))
+    vcmin = jnp.minimum(q_c, jnp.minimum(ck1, ck2))
+    return (
+        _pad_to(vcmax, q.shape, first, last, fill=0.0),
+        _pad_to(vcmin, q.shape, first, last, fill=0.0),
+    )
+
+
+def _pad_to(inner, shape, first, last, fill):
+    """Place ``inner`` at rows ``first..last`` of an array of shape ``shape``.
+
+    Rows outside the swept range take ``fill``, reproducing the C arrays'
+    initialisation. ``shape`` may carry trailing batch axes.
+    """
+    n = shape[0]
+    pre = jnp.full((first,) + inner.shape[1:], fill, dtype=inner.dtype)
+    post = jnp.full((n - last - 1,) + inner.shape[1:], fill, dtype=inner.dtype)
+    return jnp.concatenate([pre, inner, post], axis=0)

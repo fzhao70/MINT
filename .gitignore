@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# intermediate benchmark state; the CSVs, figures and reports are committed
+benchmarks/output/*.npz
+benchmarks/output/*.log

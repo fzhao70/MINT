@@ -1,0 +1,362 @@
+"""``mint``: the transport driver, matching REAM's ``MINT`` (``mint.cpp:221``).
+
+REAM calls ``MINT(tracer, t)`` once per transported tracer; this does every
+tracer in one call, which is the whole point of the port, but the stage order,
+the index ranges and the clipping thresholds are REAM's.
+
+What one call does, in order:
+
+1. Save the boundary values -- the outer rings in ``x`` and ``y`` and the top
+   ``topk`` layers (C ``Q_BOUND``, ``mint.cpp:269-290``). These are not ghost
+   cells; REAM simply restores them at the end, so transport may scribble on
+   them in between.
+2. Floor the whole field at ``1e-25`` (``mint.cpp:306-313``).
+3. Per sub-step: :func:`~chem_transport.advection.advect3d`, then floor
+   negatives at ``1e-20`` over ``k = topk-1 ..`` (C ``K = TOPK..KX``,
+   ``mint.cpp:369-380``), then the Kz diffusion tendency applied over the same
+   range for **every** column including the lateral boundaries
+   (``mint.cpp:400-410``).
+4. Restore the saved boundary values (``mint.cpp:656-681``).
+
+Note the three different vertical ranges, all reproduced: the horizontal
+sweeps cover ``k = topk ..``, the vertical sweep ``k = 1 ..``, and the
+diffusion application and the negative floor ``k = topk-1 ..``.
+
+Deliberately **not** reproduced: REAM's sub-step retry
+--------------------------------------------------------
+``MINT`` computes the domain minimum ``ANEG`` and, if any cell is negative,
+restores the saved state and retries with ``DTIN = DTMMX``
+(``mint.cpp:593-613``). That path is broken in the current source:
+``DTMMX = DTIN/2.0`` is commented out (``mint.cpp:537``, by this repo's own
+author), so ``DTMMX`` keeps its initial ``1e20`` and the retry re-runs the
+step with a 1e20-second timestep. Worse, the retry jumps to ``a65`` without
+incrementing ``LTIMC``, so nothing bounds it -- a negative would spin forever.
+
+In practice the path is rarely reached, because advection's own negatives are
+floored at ``1e-20`` rather than reported and a negative after diffusion calls
+``exit(0)`` (``mint.cpp:404``). ``ANEG < 0`` therefore requires a negative in
+the top ``topk-1`` layers, which get overwritten by the boundary restore
+anyway.
+
+Transcribing that would mean shipping an infinite loop, so instead this driver
+takes a fixed ``nsub`` and reports the negatives it saw. A fixed sub-step count
+is also the differentiable choice: ``lax.while_loop`` has no transpose rule, so
+a data-dependent retry would have to go through the record-and-replay machinery
+from ``Chem_Solver`` Phase 5, and there is no point building that around a code
+path whose reference implementation cannot run.
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax.numpy as jnp
+
+from .advection import advect3d
+from .diffusion import DiffusionMet, vertical_diffusion
+from .grid import AdvectionMet
+
+__all__ = [
+    "BoundaryValues",
+    "TransportDiagnostics",
+    "TransportMet",
+    "apply_boundary",
+    "boundary_from_field",
+    "constant_boundary",
+    "mint",
+]
+
+FLOOR_ENTRY = 1e-25  # mint.cpp:312
+FLOOR_ADVECTED = 1e-20  # mint.cpp:374
+
+
+class TransportMet(NamedTuple):
+    """Everything one transport step needs, grouped by the operator that uses it."""
+
+    advection: AdvectionMet
+    diffusion: DiffusionMet
+
+
+class BoundaryValues(NamedTuple):
+    """The cells REAM holds fixed: the four lateral rings and the top layers.
+
+    This is the shape of ``Q_BOUND`` (``mint.cpp:269-290``), as five arrays
+    rather than one flattened buffer. Any field may be ``None``, meaning "leave
+    whatever is already in ``q`` on that face alone", so a caller that only
+    wants to prescribe, say, the top can pass just that.
+
+    Attributes
+    ----------
+    south, north : ``(nx, nz, nt)``
+        The ``j = 0`` and ``j = ny-1`` rings.
+    west, east : ``(ny, nz, nt)``
+        The ``i = 0`` and ``i = nx-1`` rings.
+    top : ``(nx, ny, topk, nt)``
+        The top ``grid.topk`` layers.
+
+    These are Dirichlet values and they are *not* inert: the advection sweeps
+    read them as the inflow source, so what you put here flows into the domain.
+    In REAM they come from monthly GEOS-Chem files, refreshed hourly by
+    ``UPDBD`` (``tracers.cpp:4``); that reader is out of scope here, so
+    supplying them is the driver's job.
+    """
+
+    south: object = None
+    north: object = None
+    west: object = None
+    east: object = None
+    top: object = None
+
+
+def boundary_from_field(q, grid):
+    """Extract a :class:`BoundaryValues` from a full ``(nx, ny, nz, nt)`` field.
+
+    Useful when the boundary data arrives as a whole-domain array, which is how
+    REAM's boundary files are read.
+    """
+    q = jnp.asarray(q)
+    nx, ny, _ = grid.shape
+    return BoundaryValues(
+        south=q[:, 0], north=q[:, ny - 1],
+        west=q[0, :], east=q[nx - 1, :],
+        top=q[:, :, : grid.topk],
+    )
+
+
+def constant_boundary(grid, ntracer, value=0.0, dtype=None):
+    """A :class:`BoundaryValues` with one value everywhere.
+
+    ``value`` may be a scalar or anything broadcastable to ``(ntracer,)``, so
+    per-tracer background concentrations work. ``value = 0`` is the common
+    "nothing flows in" case.
+    """
+    nx, ny, nz = grid.shape
+    v = jnp.asarray(value, jnp.float64 if dtype is None else dtype)
+    if v.ndim == 0:
+        v = jnp.broadcast_to(v, (ntracer,))
+    if v.shape != (ntracer,):
+        raise ValueError(f"value must be scalar or ({ntracer},), got {v.shape}")
+    return BoundaryValues(
+        south=jnp.broadcast_to(v, (nx, nz, ntracer)),
+        north=jnp.broadcast_to(v, (nx, nz, ntracer)),
+        west=jnp.broadcast_to(v, (ny, nz, ntracer)),
+        east=jnp.broadcast_to(v, (ny, nz, ntracer)),
+        top=jnp.broadcast_to(v, (nx, ny, grid.topk, ntracer)),
+    )
+
+
+def apply_boundary(q, boundary, grid):
+    """Write ``boundary`` into ``q``'s boundary cells.
+
+    Rings first, then the top layers, which is REAM's restore order
+    (``mint.cpp:656-681``) -- so a cell belonging to both a ring and the top
+    ends up with the top value. ``None`` fields are skipped.
+    """
+    q = jnp.asarray(q)
+    nx, ny, nz = grid.shape
+    if q.shape[:3] != grid.shape:
+        raise ValueError(f"q grid {q.shape[:3]} does not match grid {grid.shape}")
+    nt = q.shape[3]
+
+    want = {
+        "south": (nx, nz, nt), "north": (nx, nz, nt),
+        "west": (ny, nz, nt), "east": (ny, nz, nt),
+        "top": (nx, ny, grid.topk, nt),
+    }
+    for name, shape in want.items():
+        v = getattr(boundary, name)
+        if v is not None and jnp.asarray(v).shape != shape:
+            raise ValueError(
+                f"boundary.{name} must have shape {shape}, got {jnp.asarray(v).shape}"
+            )
+
+    if boundary.south is not None:
+        q = q.at[:, 0].set(jnp.asarray(boundary.south, q.dtype))
+    if boundary.north is not None:
+        q = q.at[:, ny - 1].set(jnp.asarray(boundary.north, q.dtype))
+    if boundary.west is not None:
+        q = q.at[0, :].set(jnp.asarray(boundary.west, q.dtype))
+    if boundary.east is not None:
+        q = q.at[nx - 1, :].set(jnp.asarray(boundary.east, q.dtype))
+    if boundary.top is not None:
+        q = q.at[:, :, : grid.topk].set(jnp.asarray(boundary.top, q.dtype))
+    return q
+
+
+class TransportDiagnostics(NamedTuple):
+    """Per-step diagnostics.
+
+    Attributes
+    ----------
+    advection : list of :class:`~chem_transport.advection.AdvectionDiagnostics`
+        One entry per sub-step.
+    diffusion_mass_rel : array
+        Per-column relative mass change from the Kz solve **before** its
+        internal rescale, one entry per sub-step -- i.e. how much the rescale
+        had to correct, ~1e-7 for the default float32 solve. The mass after
+        the rescale is exact to float64. REAM aborts above 2%.
+    n_negative_advection : array ``(nt,)``
+        Cells that advection drove negative and the floor caught, summed over
+        sub-steps. REAM prints these and floors them
+        (``mint.cpp:373-375``); a nonzero count means the Courant number or
+        the pressure consistency wants checking.
+    n_negative_diffusion : array ``(nt,)``
+        Cells the diffusion tendency drove negative. **REAM calls ``exit(0)``
+        here** (``mint.cpp:404``), so any nonzero value is a configuration
+        REAM would have refused to run.
+    min_after : array ``(nt,)``
+        Domain minimum after transport, REAM's ``ANEG``.
+    """
+
+    advection: object
+    diffusion_mass_rel: object
+    n_negative_advection: object
+    n_negative_diffusion: object
+    min_after: object
+
+
+def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
+         dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
+         restore_boundaries=True, boundary=None, state_dtype=jnp.float64):
+    """One transport step for every tracer, REAM's ``MINT``.
+
+    Parameters
+    ----------
+    q : array ``(nx, ny, nz, nt)``
+        Mixing ratio, volume/volume. Promoted to ``state_dtype`` (float64) on
+        entry: the sweeps drop to float32 internally and that split is what
+        keeps the mass exact (see :data:`chem_transport.WORK_DTYPE`).
+    met : :class:`TransportMet`
+    grid : :class:`~chem_transport.grid.Grid`
+    dt : scalar
+        The full step, REAM's ``DT``. Split into ``nsub`` equal sub-steps.
+    nsub : int
+        Sub-steps per call. REAM starts at 1 and subdivides adaptively on a
+        negative; see the module docstring for why that is fixed here.
+    mw_ratio, ifhadv, dtype, fluxes, accum_dtype
+        Passed to :func:`~chem_transport.advection.advect3d`.
+    idifu : bool
+        C ``IDIFU``: run the Kz diffusion. REAM ships with it on
+        (``ream.cpp:970``).
+    nstep_diffusion : int, optional
+        Diffusion sub-cycles; defaults to REAM's 3.
+    restore_boundaries : bool
+        Restore the outer rings and the top ``topk`` layers at the end, as
+        ``MINT`` does. Off is useful for testing the interior alone.
+    boundary : :class:`BoundaryValues`, optional
+        Values to impose on the rings and the top layers. Applied **before**
+        transport, so the advection sweeps use them as the inflow source, and
+        restored afterwards -- which is what REAM gets by having ``UPDBD``
+        overwrite those cells before ``MINT`` runs. Without it the values
+        already in ``q`` are held, which is the same thing if the caller wrote
+        them itself. Ignored when ``restore_boundaries`` is false.
+
+        Use :func:`constant_boundary` for a uniform background,
+        :func:`boundary_from_field` to lift them out of a whole-domain array,
+        or build a :class:`BoundaryValues` directly and leave any face ``None``
+        to keep what is in ``q`` there.
+    state_dtype : dtype or None
+        Precision of the tracer state, and so of the returned ``q``. Defaults
+        to **float64**, which with the default float32 sweeps and solve
+        (``dtype=None``) is the library's fast *and* conservative
+        configuration. ``None`` keeps whatever dtype ``q`` arrives in; a
+        float32 state is supported but drifts (the README's Precision section).
+
+    Returns
+    -------
+    q_new : array ``(nx, ny, nz, nt)``
+    diag : :class:`TransportDiagnostics`
+    """
+    q = jnp.asarray(q) if state_dtype is None else jnp.asarray(q, state_dtype)
+    if q.ndim != 4:
+        raise ValueError(f"q must be (nx, ny, nz, ntracer), got shape {q.shape}")
+    if q.shape[:3] != grid.shape:
+        raise ValueError(f"q grid {q.shape[:3]} does not match grid {grid.shape}")
+    if nsub < 1:
+        raise ValueError(f"nsub must be at least 1, got {nsub}")
+    nz = grid.nz
+
+    if boundary is not None and restore_boundaries:
+        # Impose before transport as well as after: the inflow seeds read these
+        # cells, so applying them only at the end would advect last step's
+        # boundary into the domain.
+        q = apply_boundary(q, boundary, grid)
+    saved = _boundary_values(q, grid) if restore_boundaries else None
+
+    # mint.cpp:306-313 -- floor before doing anything.
+    q = jnp.maximum(q, jnp.asarray(FLOOR_ENTRY, q.dtype))
+
+    # C K = TOPK..KX, one layer above where the horizontal sweeps start.
+    ka = slice(grid.topk - 1, nz)
+    # The float32 solve's mass rescale is confined to the transported interior,
+    # k = topk.., so none of its correction lands on a held layer that the
+    # restore is about to overwrite. Layer topk-1 still receives REAM's
+    # tendency, unrescaled. The same with or without the restore, so the
+    # interior does not depend on that switch.
+    keep_from = grid.topk
+    dt_sub = jnp.asarray(dt, q.dtype) / nsub
+
+    adv_diags = []
+    mass_rels = []
+    n_neg_adv = jnp.zeros((q.shape[3],), jnp.int32)
+    n_neg_dif = jnp.zeros((q.shape[3],), jnp.int32)
+
+    for _ in range(nsub):
+        q, adv = advect3d(
+            q, met.advection, grid, dt_sub, mw_ratio=mw_ratio, ifhadv=ifhadv,
+            accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype,
+        )
+        adv_diags.append(adv)
+
+        # mint.cpp:369-380: count, then floor. REAM prints each offender; a
+        # count is the vectorised equivalent.
+        neg = q[:, :, ka, :] < 0
+        n_neg_adv = n_neg_adv + jnp.sum(neg, axis=(0, 1, 2)).astype(jnp.int32)
+        q = q.at[:, :, ka, :].set(
+            jnp.where(neg, jnp.asarray(FLOOR_ADVECTED, q.dtype), q[:, :, ka, :])
+        )
+
+        if idifu:
+            tendency, mass_rel = vertical_diffusion(
+                q, met.diffusion, dt_sub,
+                nstep=3 if nstep_diffusion is None else nstep_diffusion,
+                tendency_dtype=q.dtype, dtype=dtype, keep_from=keep_from,
+            )
+            mass_rels.append(mass_rel)
+            updated = q[:, :, ka, :] + tendency[:, :, ka, :] * dt_sub
+            n_neg_dif = n_neg_dif + jnp.sum(updated < 0, axis=(0, 1, 2)).astype(jnp.int32)
+            q = q.at[:, :, ka, :].set(updated)
+
+    min_after = jnp.min(q, axis=(0, 1, 2))  # REAM's ANEG
+
+    if saved is not None:
+        q = _restore_boundaries(q, saved, grid)
+
+    return q, TransportDiagnostics(
+        advection=adv_diags,
+        diffusion_mass_rel=mass_rels,
+        n_negative_advection=n_neg_adv,
+        n_negative_diffusion=n_neg_dif,
+        min_after=min_after,
+    )
+
+
+def _boundary_values(q, grid):
+    """The cells ``MINT`` saves and restores: the outer rings in ``x`` and
+    ``y`` and the top ``topk`` layers (``mint.cpp:269-290``)."""
+    nx, ny, _ = grid.shape
+    return (
+        q[:, 0], q[:, ny - 1],          # south and north rings
+        q[0, :], q[nx - 1, :],          # west and east rings
+        q[:, :, : grid.topk],           # top layers
+    )
+
+
+def _restore_boundaries(q, saved, grid):
+    """Put them back, in REAM's order: rings first, then the top layers, so a
+    cell in both wins as a top-layer value."""
+    nx, ny, _ = grid.shape
+    south, north, west, east, top = saved
+    q = q.at[:, 0].set(south).at[:, ny - 1].set(north)
+    q = q.at[0, :].set(west).at[nx - 1, :].set(east)
+    return q.at[:, :, : grid.topk].set(top)

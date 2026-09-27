@@ -1,0 +1,88 @@
+"""
+chem_transport: a differentiable, GPU-capable JAX port of REAM's tracer transport.
+
+See ``Chem_Transport/the README`` for the full design. This package enables float64
+in JAX at import time, matching ``chem_solver``, because the mass-conservation
+diagnostics are always accumulated in float64 even when the advection kernels
+themselves run in float32 the way REAM does (the README's Precision section).
+
+**Precision contract**: hand the operators a **float64** tracer state; their
+sweeps and solves run in **float32** by default (:data:`WORK_DTYPE`). See
+the README section 2.1c -- a float32 state drifts systematically because a
+float32 operator breaks the exact cancellation the schemes conserve by.
+
+As of Phase T5 the implemented API is the batched Walcek (2000) kernels
+``advect1d`` (REAM ``ADVECT1D``) and ``vadvct`` (``VADVCT``), the
+tracer-independent ``pressure_pre_update``, the 3-D driver ``advect3d``
+(``ADVECT``), the implicit Kz vertical diffusion ``vertical_diffusion``
+(``TDIFFU_ZYZ``) with its ``diffuse_column``/``tri_solve`` internals, and the
+transport driver ``mint`` (``MINT``) that composes them in REAM's order, and
+``adjust_winds`` (``ADJUV``/``ADJW``), which makes the winds mass-consistent
+and derives ``wb`` from continuity -- use it on any met that did not come out
+of REAM's own ``INTRDAT``.
+Chemistry coupling is Phase T6; convection, lightning and wet deposition T7.
+"""
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+#: Working precision of the advection sweeps and the diffusion solve. The
+#: tracer state should be float64 while these run in float32: that is REAM's
+#: own arrangement (``Q`` is ``dvec4``, ``ADVECT1D`` works in ``fvec1``) and it
+#: is the only configuration that is both fast and exactly conservative.
+#: Running the state in float32 drifts systematically; running the sweeps in
+#: float64 costs 2.3x for accuracy in the field but nothing in conservation.
+#: the README's Precision section has the measurements.
+WORK_DTYPE = "float32"
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "WORK_DTYPE",
+    "AdvectionDiagnostics",
+    "AdvectionMet",
+    "BoundaryValues",
+    "DiffusionMet",
+    "Grid",
+    "TransportDiagnostics",
+    "TransportMet",
+    "__version__",
+    "adjust_winds",
+    "advect1d",
+    "advect3d",
+    "apply_boundary",
+    "boundary_from_field",
+    "constant_boundary",
+    "diffuse_column",
+    "mint",
+    "pressure_pre_update",
+    "tri_solve",
+    "vadvct",
+    "vertical_diffusion",
+]
+
+from .advection import (
+    AdvectionDiagnostics,
+    adjust_winds,
+    advect1d,
+    advect3d,
+    pressure_pre_update,
+    vadvct,
+)
+from .diffusion import (
+    DiffusionMet,
+    diffuse_column,
+    tri_solve,
+    vertical_diffusion,
+)
+from .driver import (
+    BoundaryValues,
+    TransportDiagnostics,
+    TransportMet,
+    apply_boundary,
+    boundary_from_field,
+    constant_boundary,
+    mint,
+)
+from .grid import AdvectionMet, Grid
