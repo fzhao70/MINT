@@ -8,7 +8,7 @@
 transport in REAM, the Regional chEmical trAnsport Model. It implements Walcek
 (2000) monotone advection and implicit Kz vertical diffusion in JAX, and it is
 validated against the original C++. The name comes from REAM's transport driver
-`MINT`, which this package reproduces. The Python package is `chem_transport`.
+`MINT`, which this package reproduces, and it is imported as `import mint`.
 
 It is a library of operators, not a model. It advects and mixes tracers on a
 REAM grid, given REAM's meteorology, and runs every tracer in one GPU kernel
@@ -16,21 +16,21 @@ instead of looping over them. Chemistry lives in a separate solver, and the
 coupler between the two is a separate project.
 
 ```python
-import numpy as np, chem_transport as ct
+import numpy as np, mint
 
-grid = ct.Grid(nx=140, ny=90, nz=35, dx=36000.0, topk=2)
-adv = ct.AdvectionMet(ub=..., vb=..., wb=..., dp=..., psb=..., xmsf=...)
-adv = ct.adjust_winds(adv, grid, dpdt=...)   # REAM's ADJUV: mass-consistent u, v, wb
-met = ct.TransportMet(
+grid = mint.Grid(nx=140, ny=90, nz=35, dx=36000.0, topk=2)
+adv = mint.AdvectionMet(ub=..., vb=..., wb=..., dp=..., psb=..., xmsf=...)
+adv = mint.adjust_winds(adv, grid, dpdt=...)   # REAM's ADJUV: mass-consistent u, v, wb
+met = mint.TransportMet(
     advection=adv,
-    diffusion=ct.DiffusionMet(dzq=..., xzb=..., den=...),
+    diffusion=mint.DiffusionMet(dzq=..., xzb=..., den=...),
 )
 q = np.zeros((140, 90, 35, 52))       # (nx, ny, nz, ntracer), v/v
 
-q, diag = ct.mint(q, met, grid, dt=300.0)   # one transport step, all tracers
+q, diag = mint.mint(q, met, grid, dt=300.0)   # one transport step, all tracers
 ```
 
-`mint` mirrors REAM's `MINT`: advection, then the Kz diffusion tendency, over
+`mint.mint` mirrors REAM's `MINT`: advection, then the Kz diffusion tendency, over
 REAM's index ranges and with REAM's clipping thresholds. `jax.jit` and
 `jax.grad` both work through it. By default it keeps the tracer state in
 float64 and runs the sweeps and the solve in float32, which is fast and, as
@@ -69,6 +69,7 @@ ground disappears; see [Mass-consistent winds](#mass-consistent-winds).
   - [Idealised physics tests](#3-idealised-physics-tests)
   - [Mass conservation](#4-mass-conservation)
   - [Runtime scaling](#5-runtime-scaling)
+- [Multiple GPUs](#multiple-gpus)
 - [Known limitations](#known-limitations)
 - [Reproducibility, and a genuine discontinuity](#reproducibility-and-a-genuine-discontinuity)
 - [Deviations from REAM](#deviations-from-ream)
@@ -90,7 +91,7 @@ pip install -e '.[dev]'     # pytest, ruff
 pip install -e '.[bench]'   # matplotlib, for the examples and benchmark figures
 ```
 
-It requires Python 3.11+. Importing `chem_transport` enables `jax_enable_x64`,
+It requires Python 3.11+. Importing `mint` enables `jax_enable_x64`,
 because the tracer state must be float64 (see
 [Precision](#precision-hand-it-a-float64-state)).
 
@@ -277,8 +278,8 @@ REAM never feeds raw vertical velocities to its transport. `INTRDAT` zeroes
 `adjust_winds` is that step, ported:
 
 ```python
-adv = ct.adjust_winds(adv, grid, dpdt=(dp_next - dp) / interval)  # mb/s; default 0
-adv, residual = ct.adjust_winds(adv, grid, dpdt, return_residual=True)
+adv = mint.adjust_winds(adv, grid, dpdt=(dp_next - dp) / interval)  # mb/s; default 0
+adv, residual = mint.adjust_winds(adv, grid, dpdt, return_residual=True)
 ```
 
 It ignores any incoming `wb` and rebuilds it. `dpdt` is REAM's `WRF.DPDT`
@@ -340,14 +341,14 @@ inflow uses it, and restored afterwards:
 
 ```python
 # uniform background, optionally per tracer
-bc = ct.constant_boundary(grid, ntracer, value=[1.0, 0.25])
-q, diag = ct.mint(q, met, grid, dt, boundary=bc)
+bc = mint.constant_boundary(grid, ntracer, value=[1.0, 0.25])
+q, diag = mint.mint(q, met, grid, dt, boundary=bc)
 
 # or lift them out of a whole-domain array, as a boundary file gives you
-bc = ct.boundary_from_field(gcbc_field, grid)
+bc = mint.boundary_from_field(gcbc_field, grid)
 
 # or prescribe some faces and leave the rest as they are in q
-bc = ct.BoundaryValues(top=my_top, west=my_west)   # south/north/east stay put
+bc = mint.BoundaryValues(top=my_top, west=my_west)   # south/north/east stay put
 ```
 
 `BoundaryValues` has five fields, mirroring REAM's `Q_BOUND`: `south` and
@@ -705,12 +706,65 @@ ms with chunk 8 and 238 ms with chunk 100, and diffusion prefers 125. Tuning
 the chunk is a 2.5x win and costs nothing.
 
 Levers not yet pulled, in order of expected value:
-- Sharding the tracer axis across devices. Tracers are proved bit-exact
-  independent, so this should scale near-linearly, and it is the only thing
-  that beats one card's bandwidth.
+- Spreading the tracers over several GPUs. It needs no communication between
+  them, so it should scale near-linearly; see
+  [Multiple GPUs](#multiple-gpus).
 - Transporting fewer tracers. REAM advects 52 of ~274 species because the rest
   are short-lived, and cutting 500 to 150 is a 3.3x speed-up that no GPU
   tuning provides.
+
+---
+
+## Multiple GPUs
+
+MINT runs on several GPUs by **splitting the tracers** between them. Every
+tracer is transported independently: the Walcek sweeps, the `ALPHA` mass
+fixer, the Kz solve and every diagnostic are computed per tracer, and only the
+met fields, which have no tracer axis and are small, are shared. So when the
+tracer axis of `q` is sharded and the met is copied to every GPU, each GPU
+transports its own tracers without exchanging any data. No MINT code changes
+are needed; this is standard JAX sharding:
+
+```python
+import jax, numpy as np, mint
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+
+mesh = Mesh(np.array(jax.devices()), ("tracers",))
+q = jax.device_put(q, NamedSharding(mesh, P(None, None, None, "tracers")))  # split the tracers
+met = jax.device_put(met, NamedSharding(mesh, P()))                        # copy the met to every GPU
+
+step = jax.jit(lambda q, m: mint.mint(q, m, grid, 300.0)[0])
+q = step(q, met)        # each GPU steps its own tracers; q stays split between steps
+```
+
+The number of tracers must divide evenly by the number of GPUs; pad `q` with
+empty tracers if it doesn't. `jax.shard_map` over the same mesh works too, and
+gives the same result.
+
+**What has been checked.** The development machine has one GPU, so this was
+tested on four simulated devices (JAX's CPU backend with
+`XLA_FLAGS=--xla_force_host_platform_device_count=4`):
+
+| check | result |
+|---|---|
+| work spread across devices | yes: the output stays split over all four |
+| cross-device communication in the compiled step | none: no all-reduce, all-gather or other collective |
+| agreement with a single-device run | to float32 round-off, 3.6e-7 relative. Not bit-identical: separate devices compile the float32 sweeps with slightly different rounding, the same kind of difference as CPU against GPU ([Reproducibility](#reproducibility-and-a-genuine-discontinuity)) |
+| mass conservation while split, closed domain, 50 full steps | 1.5e-14 |
+
+**What to expect on real GPUs.**
+- **Capacity scales with the number of cards.** GPU memory is the binding
+  constraint ([Runtime scaling](#5-runtime-scaling)), and each card holds only
+  its share of the tracers. Four 12 GB cards hold about four times the tracers
+  of one: roughly 1,500 on 150×150×35 instead of 384.
+- **Speed should scale near-linearly,** because the cards never exchange data.
+  That follows from the zero-communication result above but has not been
+  measured on real multi-GPU hardware.
+
+**Splitting the grid across GPUs is not supported.** Each Walcek sweep is a
+recurrence along a whole grid line, so dividing the domain spatially would
+need boundary exchange between cards at every sweep. Splitting the tracers
+avoids that entirely.
 
 ---
 
@@ -886,7 +940,7 @@ integration checks.
 
 ```
 MINT/
-  src/chem_transport/      the library
+  src/mint/      the library
   tests/                   1325 tests; pytest tests -q
   reference/               C++ harnesses, case corpora, numpy oracles
   benchmarks/              bench_scaling.py, mass_conservation.py,

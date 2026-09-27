@@ -18,7 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import chem_transport as ct
+import mint
 
 NX, NY, NZ = 41, 15, 16
 DX = 4000.0
@@ -31,8 +31,8 @@ RATE = 1.0
 
 
 def build(u=5.0, kz_max=20.0, v=0.0):
-    grid = ct.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
-    adv = ct.AdvectionMet(
+    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    adv = mint.AdvectionMet(
         ub=np.full((NX + 1, NY, NZ), u),
         vb=np.full((NX, NY + 1, NZ), v),
         wb=np.zeros((NX, NY, NZ)),
@@ -43,12 +43,12 @@ def build(u=5.0, kz_max=20.0, v=0.0):
     dzq_1d = np.geomspace(400.0, 40.0, NZ)
     prof = kz_max / (1.0 + np.exp(-(np.arange(NZ) - (NZ - 6)) * 1.0))
     den_1d = 2.5e25 * np.geomspace(0.35, 1.0, NZ)
-    dif = ct.DiffusionMet(
+    dif = mint.DiffusionMet(
         dzq=np.broadcast_to(dzq_1d, (NX, NY, NZ)).copy(),
         xzb=np.broadcast_to(prof, (NX, NY, NZ)).copy(),
         den=np.broadcast_to(den_1d, (NX, NY, NZ)).copy(),
     )
-    met = jax.tree.map(jnp.asarray, ct.TransportMet(advection=adv, diffusion=dif))
+    met = jax.tree.map(jnp.asarray, mint.TransportMet(advection=adv, diffusion=dif))
     return grid, met, dzq_1d, den_1d
 
 
@@ -61,7 +61,7 @@ def evolve(nsteps, u=5.0, kz_max=20.0, v=0.0, history=False):
 
     @jax.jit
     def step(q):
-        q, d = ct.mint(q, met, grid, DT)
+        q, d = mint.mint(q, met, grid, DT)
         q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(jnp.asarray(RATE, q.dtype))
         return q, d.min_after, d.n_negative_advection, d.n_negative_diffusion
 
@@ -236,7 +236,7 @@ def test_source_injection_composes_with_mint():
     q = q.at[SRC_I, SRC_J, SRC_K[1], 0].add(RATE)
     assert float(q[SRC_I, SRC_J, SRC_K[1], 0]) == RATE
 
-    out, _ = ct.mint(q, met, grid, DT)
+    out, _ = mint.mint(q, met, grid, DT)
     # the source cell is interior and below topk, so transport must move it
     assert float(np.asarray(out)[SRC_I, SRC_J, SRC_K[1], 0]) < RATE
     assert float(np.asarray(out).sum()) > 0
@@ -255,7 +255,7 @@ def test_long_run_is_differentiable():
     def total_after(rate):
         q = jnp.zeros((NX, NY, NZ, nt), jnp.float64)
         for _ in range(10):
-            q, _ = ct.mint(q, met, grid, DT)
+            q, _ = mint.mint(q, met, grid, DT)
             q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(rate)
         return jnp.sum(q**2)
 
@@ -283,7 +283,7 @@ def test_substepping_removes_the_steady_state_jitter():
         @jax.jit
         def step(q):
             for _ in range(nsub):
-                q, _ = ct.mint(q, met, grid, DT / nsub)
+                q, _ = mint.mint(q, met, grid, DT / nsub)
                 q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(
                     jnp.asarray(RATE / nsub, q.dtype)
                 )

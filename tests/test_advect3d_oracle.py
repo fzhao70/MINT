@@ -9,7 +9,7 @@ real evidence about the driver-level logic: the index ranges, the sweep order,
 the ``ALPHA`` rescale and where each unit conversion enters.
 
 Run with ``accum_dtype=float32`` so the mass sums match REAM's own arithmetic.
-The production default is float64 (see :mod:`chem_transport.advection.advect3d`),
+The production default is float64 (see :mod:`mint.advection.advect3d`),
 which is checked separately to be a small, one-signed improvement rather than a
 behaviour change.
 """
@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from chem_transport import AdvectionMet, Grid, advect3d
+from mint import AdvectionMet, Grid, advect3d
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reference")))
 

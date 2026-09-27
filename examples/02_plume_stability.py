@@ -47,7 +47,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import chem_transport as ct
+import mint
 
 # --- grid -------------------------------------------------------------------
 NX, NY, NZ = 61, 25, 20
@@ -76,9 +76,9 @@ def build(u, kz_max):
     ``DP`` untouched and any mass change is transport's rather than an
     inconsistency between the wind and the pressure.
     """
-    grid = ct.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
     dp = np.full((NX, NY, NZ), DP_TOTAL / NZ)
-    adv = ct.AdvectionMet(
+    adv = mint.AdvectionMet(
         ub=np.full((NX + 1, NY, NZ), u),
         vb=np.zeros((NX, NY + 1, NZ)),
         wb=np.zeros((NX, NY, NZ)),
@@ -91,12 +91,12 @@ def build(u, kz_max):
     # Kz: full strength in the lowest six layers, tapering to near zero aloft
     prof = kz_max / (1.0 + np.exp(-(np.arange(NZ) - (NZ - 6)) * 1.0))
     den_1d = 2.5e25 * np.geomspace(0.35, 1.0, NZ)
-    dif = ct.DiffusionMet(
+    dif = mint.DiffusionMet(
         dzq=np.broadcast_to(dzq_1d, (NX, NY, NZ)).copy(),
         xzb=np.broadcast_to(prof, (NX, NY, NZ)).copy(),
         den=np.broadcast_to(den_1d, (NX, NY, NZ)).copy(),
     )
-    met = ct.TransportMet(advection=adv, diffusion=dif)
+    met = mint.TransportMet(advection=adv, diffusion=dif)
     return grid, jax.tree.map(jnp.asarray, met), dzq_1d, den_1d
 
 
@@ -114,7 +114,7 @@ def run(u, kz_max, nsteps, snapshots=()):
 
     @jax.jit
     def step(q):
-        q, d = ct.mint(q, met, grid, DT)
+        q, d = mint.mint(q, met, grid, DT)
         # constant source: one cell per tracer, at that tracer's height
         q = q.at[SOURCE_I, SOURCE_J, src_idx, jnp.arange(nt)].add(add)
         return q, d.min_after, d.n_negative_advection

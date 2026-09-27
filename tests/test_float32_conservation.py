@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import chem_transport as ct
+import mint
 
 DT = 300.0
 
@@ -39,7 +39,7 @@ def test_advect1d_still_end_faces_carry_no_flux(return_flux):
     u = u.at[1].set(0.0).at[n - 1].set(0.0)          # both end faces still
     ps = jnp.asarray(20.0 + rng.random((n, b)), jnp.float32)
     dx = jnp.full((n, b), 36000.0, jnp.float32)
-    _, _, flux = ct.advect1d(q, u, dx, ps, ps, ps, jnp.float32(DT),
+    _, _, flux = mint.advect1d(q, u, dx, ps, ps, ps, jnp.float32(DT),
                              return_flux=return_flux)
     first, last = flux if not return_flux else (flux[0], flux[n - 2])
     assert np.all(np.asarray(first) == 0.0)
@@ -57,7 +57,7 @@ def test_vadvct_surface_face_carries_no_flux(return_flux):
     w = w.at[n].set(0.0)
     ps = jnp.asarray(20.0 + rng.random((n, b)), jnp.float32)
     dz = ps / ps.sum(0)
-    _, _, flux = ct.vadvct(q, w, dz, ps, ps, ps, jnp.float32(DT),
+    _, _, flux = mint.vadvct(q, w, dz, ps, ps, ps, jnp.float32(DT),
                            return_flux=return_flux)
     last = flux[1] if not return_flux else flux[n - 1]
     assert np.all(np.asarray(last) == 0.0)
@@ -76,7 +76,7 @@ def _closed_met(nx, ny, nz, seed):
     vb[:, [0, 1, ny - 1, ny]] = 0.0
     wb[:, :, :2] = 0.0
     dp = 18 + 4 * f((nx, ny, nz))
-    return ct.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=dp, psb=dp.sum(2),
+    return mint.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=dp, psb=dp.sum(2),
                            xmsf=0.95 + 0.1 * f((nx, ny)))
 
 
@@ -87,9 +87,9 @@ def test_default_split_conserves_a_closed_domain_like_float64(seed):
     the still-face fix the default split missed this by ~1e-9 per step."""
     nx, ny, nz, nt = 11, 9, 8, 3
     met = _closed_met(nx, ny, nz, seed)
-    grid = ct.Grid(nx, ny, nz, dx=20000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=20000.0, topk=1)
     q0 = jnp.asarray(0.5 + np.random.default_rng(seed + 10).random((nx, ny, nz, nt)))
-    q1, diag = ct.advect3d(q0, met, grid, DT)
+    q1, diag = mint.advect3d(q0, met, grid, DT)
     w0 = (np.asarray(met.dp) / np.asarray(met.xmsf)[:, :, None] ** 2)[..., None]
     w1 = (np.asarray(diag.tpsz) / np.asarray(met.xmsf)[:, :, None] ** 2)[..., None]
     blk = (slice(1, nx - 1), slice(1, ny - 1), slice(1, nz))
@@ -111,7 +111,7 @@ def _column_case(topk, kz_top, seed=0):
     kz = 60.0 * rng.random(nz)
     kz[:topk] = kz_top
     full = lambda a: np.broadcast_to(a, (nx, ny, nz)).copy()
-    met = ct.DiffusionMet(dzq=full(dzq), xzb=full(kz), den=full(den))
+    met = mint.DiffusionMet(dzq=full(dzq), xzb=full(kz), den=full(den))
     q = 0.5 + rng.random((nx, ny, nz, nt))
     q[:, :, :topk, 1] = 0.0                              # tracer 1: empty top
     return met, jnp.asarray(q), dp
@@ -123,7 +123,7 @@ def test_float32_rescale_does_not_leak_into_the_held_top(topk):
     whether or not the top holds tracer. The whole-column rescale missed by
     ~5e-9 per step when it did."""
     met, q, dp = _column_case(topk, kz_top=0.0)
-    tend, _ = ct.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
+    tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
                                     keep_from=topk)
     q1 = q + tend * DT
     w = dp[topk:][None, None, :, None]
@@ -141,7 +141,7 @@ def test_float32_keeps_the_genuine_top_sink(topk):
     w = dp[topk:][None, None, :, None]
     change = {}
     for name, dt in (("f32", None), ("f64", jnp.float64)):
-        tend, _ = ct.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
+        tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
                                         dtype=dt, keep_from=topk)
         q1 = q + tend * DT
         change[name] = ((np.asarray(q1) - np.asarray(q))[:, :, topk:] * w).sum((0, 1, 2))
@@ -151,15 +151,15 @@ def test_float32_keeps_the_genuine_top_sink(topk):
 
 def test_keep_from_zero_is_the_whole_column_rescale():
     met, q, _ = _column_case(2, kz_top=0.0)
-    a, _ = ct.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64)
-    b, _ = ct.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, keep_from=0)
+    a, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64)
+    b, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, keep_from=0)
     np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
 
 def test_keep_from_is_validated():
     met, q, _ = _column_case(1, kz_top=0.0)
     with pytest.raises(ValueError, match="keep_from"):
-        ct.vertical_diffusion(q, met, DT, keep_from=q.shape[2])
+        mint.vertical_diffusion(q, met, DT, keep_from=q.shape[2])
 
 
 # ------------------------------------------------------------ state dtype
@@ -167,23 +167,23 @@ def test_keep_from_is_validated():
 
 def _tiny():
     nx, ny, nz = 6, 5, 6
-    grid = ct.Grid(nx, ny, nz, dx=36000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=36000.0, topk=1)
     dp = np.full((nx, ny, nz), 20.0)
-    adv = ct.AdvectionMet(ub=np.full((nx + 1, ny, nz), 3.0), vb=np.zeros((nx, ny + 1, nz)),
+    adv = mint.AdvectionMet(ub=np.full((nx + 1, ny, nz), 3.0), vb=np.zeros((nx, ny + 1, nz)),
                           wb=np.zeros((nx, ny, nz)), dp=dp, psb=dp.sum(2),
                           xmsf=np.ones((nx, ny)))
-    dif = ct.DiffusionMet(dzq=np.full((nx, ny, nz), 300.0), xzb=np.full((nx, ny, nz), 5.0),
+    dif = mint.DiffusionMet(dzq=np.full((nx, ny, nz), 300.0), xzb=np.full((nx, ny, nz), 5.0),
                           den=np.full((nx, ny, nz), 2.5e25))
-    return grid, ct.TransportMet(adv, dif), np.ones((nx, ny, nz, 2), np.float32)
+    return grid, mint.TransportMet(adv, dif), np.ones((nx, ny, nz, 2), np.float32)
 
 
 def test_mint_state_defaults_to_float64():
     grid, met, q = _tiny()
-    out, _ = ct.mint(q, met, grid, DT)
+    out, _ = mint.mint(q, met, grid, DT)
     assert out.dtype == jnp.float64
 
 
 def test_mint_state_dtype_none_keeps_the_input_dtype():
     grid, met, q = _tiny()
-    out, _ = ct.mint(q, met, grid, DT, state_dtype=None)
+    out, _ = mint.mint(q, met, grid, DT, state_dtype=None)
     assert out.dtype == jnp.float32

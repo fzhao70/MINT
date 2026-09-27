@@ -57,7 +57,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
     dt : scalar
         Sweep timestep.
     return_flux : bool
-        As in :func:`~chem_transport.advection.walcek_h.advect1d`: when false,
+        As in :func:`~mint.advection.walcek_h.advect1d`: when false,
         return only the pair ``(flux_first, flux_last)`` that ``ALPHA`` needs,
         so the backward stack and the assembled array are never materialised.
 

@@ -94,7 +94,7 @@ class AdvectionMet(NamedTuple):
         Walcek's positive direction runs top-to-surface while REAM's runs
         surface-to-top (``advection.cpp:432-441``). It must be consistent with
         ``ub``, ``vb`` and ``dp`` or air -- and tracer -- is created or lost
-        every step; build it with :func:`~chem_transport.adjust_winds`.
+        every step; build it with :func:`~mint.adjust_winds`.
     dp : ``(nx, ny, nz)``
         C ``DP``, layer pressure thickness in mb.
     psb : ``(nx, ny)``

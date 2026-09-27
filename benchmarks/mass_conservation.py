@@ -59,7 +59,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import lax
 
-import chem_transport as ct
+import mint
 
 NX, NY, NZ = 48, 48, 20
 TOPK = 1
@@ -149,12 +149,12 @@ def build(open_domain):
         ub = ub + uh
     kz = KZ_MAX / (1.0 + np.exp(-(np.arange(NZ) - (NZ - 7)) * 0.9))
     kz[:TOPK] = 0.0                             # no exchange with the held top layer
-    grid = ct.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
     full = lambda a: np.broadcast_to(a, (NX, NY, NZ)).copy()
-    met = ct.TransportMet(
-        advection=ct.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=full(dp),
+    met = mint.TransportMet(
+        advection=mint.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=full(dp),
                                   psb=np.full((NX, NY), psb), xmsf=np.ones((NX, NY))),
-        diffusion=ct.DiffusionMet(dzq=full(dzq), xzb=full(kz), den=full(den)),
+        diffusion=mint.DiffusionMet(dzq=full(dzq), xzb=full(kz), den=full(den)),
     )
     return grid, jax.tree.map(lambda a: jnp.asarray(a, jnp.float64), met), dp
 
@@ -222,7 +222,7 @@ def run(cfg, days, open_domain):
     if open_domain:
         nt = 2
         q = jnp.zeros((NX, NY, NZ, nt), st)
-        bc = ct.constant_boundary(grid, nt, value=[1.0, 0.0], dtype=st)
+        bc = mint.constant_boundary(grid, nt, value=[1.0, 0.0], dtype=st)
         si, sj, sk, src = NX // 4, NY // 2, NZ - 3, 0.5
         s_mass = jnp.array([0.0, src * dp[sk] * grid.p2m])
     else:
@@ -232,7 +232,7 @@ def run(cfg, days, open_domain):
     def one(carry, _):
         q, acc = carry
         m0 = mass(q)
-        q, d = ct.mint(q, met, grid, DT, dtype=work, fluxes=True, boundary=bc,
+        q, d = mint.mint(q, met, grid, DT, dtype=work, fluxes=True, boundary=bc,
                        state_dtype=st)
         adv = d.advection[0]
         net, gross = boundary_flux(adv)
@@ -290,7 +290,7 @@ def run_advection_only(nsteps):
     @jax.jit
     def many(q):
         def one(q, _):
-            q = ct.advect3d(q, met.advection, grid, DT, fluxes=False)[0]
+            q = mint.advect3d(q, met.advection, grid, DT, fluxes=False)[0]
             qi = interior(q)
             return q, (qi.min((0, 1, 2)), qi.max((0, 1, 2)))
         return lax.scan(one, q, None, length=nsteps)
@@ -495,7 +495,7 @@ def main():
         print("Courant  closed: x {:.3f} y {:.3f} z {:.3f}".format(*courant(met, dp)))
         print("Courant  open:   x {:.3f} y {:.3f} z {:.3f}".format(*courant(met_o, dp)))
         for name, m in (("closed", met), ("open", met_o)):
-            tps = ct.pressure_pre_update(m.advection, grid, DT)[2][1:-1, 1:-1]
+            tps = mint.pressure_pre_update(m.advection, grid, DT)[2][1:-1, 1:-1]
             err = float(jnp.abs(tps / m.advection.dp[1:-1, 1:-1] - 1).max())
             print(f"{name}: max |tpsz/dp - 1| = {err:.1e}  (0 = exactly non-divergent)")
         for n in ([args.config] if args.config else CONFIGS):

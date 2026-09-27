@@ -39,8 +39,8 @@ def pressure_pre_update(met, grid, dt):
 
     Parameters
     ----------
-    met : :class:`~chem_transport.grid.AdvectionMet`
-    grid : :class:`~chem_transport.grid.Grid`
+    met : :class:`~mint.grid.AdvectionMet`
+    grid : :class:`~mint.grid.Grid`
     dt : scalar
     """
     nx, ny, nz = grid.shape

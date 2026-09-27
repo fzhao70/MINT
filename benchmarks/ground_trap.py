@@ -35,7 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import lax
 
-import chem_transport as ct
+import mint
 import mass_conservation as mc
 
 BIAS = -2.0e-6        # s^-1, extra subsidence (sigma velocity; negative = downward)
@@ -48,7 +48,7 @@ def mets():
     wb = np.asarray(adv.wb).copy()
     wb[1:-1, 1:-1, mc.TOPK + 1:] += BIAS     # below the held layer's face
     biased = adv._replace(wb=jnp.asarray(wb))
-    adjusted = ct.adjust_winds(biased, grid)
+    adjusted = mint.adjust_winds(biased, grid)
     return grid, dp, {
         "consistent": met,
         "biased w": met._replace(advection=biased),
@@ -66,7 +66,7 @@ def run(met, grid, dp, days):
     @jax.jit
     def day(q):
         def one(q, _):
-            return ct.mint(q, met, grid, mc.DT)[0], None
+            return mint.mint(q, met, grid, mc.DT)[0], None
         q, _ = lax.scan(one, q, None, length=mc.STEPS_PER_DAY)
         return q, mass(q), sfc(q)
 
@@ -87,7 +87,7 @@ def main():
     grid, dp, cases = mets()
 
     for name, m in cases.items():
-        tps = ct.pressure_pre_update(m.advection, grid, mc.DT)[2][1:-1, 1:-1]
+        tps = mint.pressure_pre_update(m.advection, grid, mc.DT)[2][1:-1, 1:-1]
         err = float(jnp.abs(tps / m.advection.dp[1:-1, 1:-1] - 1).max())
         print(f"{name:>24}: max |tpsz/dp - 1| per step = {err:.1e}")
 

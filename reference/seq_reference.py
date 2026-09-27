@@ -205,7 +205,7 @@ def run_case(horizontal, dtin, q, u, geom, ps0, ps1, ups):
     ``geom`` is ``DX0`` horizontally and ``DZ0`` vertically; ``ups`` is
     ``XPSx``/``ZPS``. ``u`` carries ``n+1`` face values. Returns zero-based
     ``(q, em, flux)``, with ``flux`` of length ``n-1`` horizontally and ``n``
-    vertically, matching the kernels in :mod:`chem_transport.advection`.
+    vertically, matching the kernels in :mod:`mint.advection`.
     """
     n = len(q)
     kernel = advect1d_seq if horizontal else vadvct_seq

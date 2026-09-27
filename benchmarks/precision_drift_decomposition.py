@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from chem_transport.diffusion import tri_solve
+from mint.diffusion import tri_solve
 
 f32, f64 = jnp.float32, jnp.float64
 

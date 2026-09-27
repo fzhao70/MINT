@@ -4,11 +4,11 @@ on the GPU and on the CPU.
 
 Two sweeps, each timing three jitted functions on the same inputs:
 
-* ``advection`` -- :func:`chem_transport.advect3d` (pressure pre-update plus
+* ``advection`` -- :func:`mint.advect3d` (pressure pre-update plus
   the X, Y and Z Walcek sweeps);
-* ``diffusion`` -- :func:`chem_transport.vertical_diffusion` (the implicit Kz
+* ``diffusion`` -- :func:`mint.vertical_diffusion` (the implicit Kz
   solve, REAM's three sub-cycles);
-* ``mint`` -- the full :func:`chem_transport.mint` step (advection, negative
+* ``mint`` -- the full :func:`mint.mint` step (advection, negative
   floor, diffusion tendency, boundary save/restore).
 
 Sweep 1 holds ``nt = 52`` (REAM's ``NTRANSPORT``) and ``nz = 35`` and grows a
@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import chem_transport as ct
+import mint
 
 DT = 300.0
 NZ = 35
@@ -72,7 +72,7 @@ def make_met(nx, ny, nz, seed=0):
     f = lambda *s: rng.random(s)
     dp = 18.0 + 4.0 * f(nx, ny, nz)
     dzq_1d = np.geomspace(1500.0, 40.0, nz)
-    adv = ct.AdvectionMet(
+    adv = mint.AdvectionMet(
         ub=(f(nx + 1, ny, nz) - 0.5) * 30.0,
         vb=(f(nx, ny + 1, nz) - 0.5) * 30.0,
         wb=(f(nx, ny, nz) - 0.5) * 2.0e-5,
@@ -81,12 +81,12 @@ def make_met(nx, ny, nz, seed=0):
         xmsf=0.95 + 0.1 * f(nx, ny),
     )
     prof = 50.0 / (1.0 + np.exp(-(np.arange(nz) - (nz - 8)) * 0.8))
-    dif = ct.DiffusionMet(
+    dif = mint.DiffusionMet(
         dzq=np.broadcast_to(dzq_1d, (nx, ny, nz)).copy(),
         xzb=np.broadcast_to(prof, (nx, ny, nz)) * (0.5 + f(nx, ny, nz)),
         den=dp / dzq_1d * 2.5e23,
     )
-    met = ct.TransportMet(advection=adv, diffusion=dif)
+    met = mint.TransportMet(advection=adv, diffusion=dif)
     return jax.tree.map(lambda a: jnp.asarray(a, jnp.float64), met)
 
 
@@ -114,10 +114,10 @@ def first_chunk(kind, cells, nt, platform):
 
 def step_fns(grid):
     return {
-        "mint": jax.jit(lambda q, m: ct.mint(q, m, grid, DT, fluxes=False)[0]),
-        "advection": jax.jit(lambda q, m: ct.advect3d(q, m.advection, grid, DT,
+        "mint": jax.jit(lambda q, m: mint.mint(q, m, grid, DT, fluxes=False)[0]),
+        "advection": jax.jit(lambda q, m: mint.advect3d(q, m.advection, grid, DT,
                                                       fluxes=False)[0]),
-        "diffusion": jax.jit(lambda q, m: ct.vertical_diffusion(q, m.diffusion, DT)[0]),
+        "diffusion": jax.jit(lambda q, m: mint.vertical_diffusion(q, m.diffusion, DT)[0]),
     }
 
 
@@ -177,7 +177,7 @@ def bench(cases, repeat, warmup, label, platform, device, max_step_s, path):
         todo = [k for k in KINDS if k not in skip]
         if not todo:
             break
-        grid = ct.Grid(nx, ny, nz, dx=36000.0, topk=2)
+        grid = mint.Grid(nx, ny, nz, dx=36000.0, topk=2)
         try:
             met = make_met(nx, ny, nz)
         except Exception as exc:

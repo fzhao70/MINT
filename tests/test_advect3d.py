@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from chem_transport import AdvectionMet, Grid, advect3d
+from mint import AdvectionMet, Grid, advect3d
 
 DX = 36000.0
 DT = 300.0
@@ -529,7 +529,7 @@ def test_fluxes_off_changes_nothing_but_the_flux_fields():
 def test_kernel_boundary_fluxes_match_the_full_array(kind):
     """The pair returned by ``return_flux=False`` must equal the first and last
     entries of the full array, which is what ``ALPHA`` reads."""
-    from chem_transport import advect1d, vadvct
+    from mint import advect1d, vadvct
 
     n, b = 24, 5
     rng = np.random.default_rng(11)

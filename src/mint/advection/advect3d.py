@@ -231,8 +231,8 @@ def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
     ----------
     q : array ``(nx, ny, nz, nt)``
         Mixing ratio, volume/volume, ``q[..., 0, :]`` the model top.
-    met : :class:`~chem_transport.grid.AdvectionMet`
-    grid : :class:`~chem_transport.grid.Grid`
+    met : :class:`~mint.grid.AdvectionMet`
+    grid : :class:`~mint.grid.Grid`
     dt : scalar
         Step, REAM's ``DTIN``.
     mw_ratio : array ``(nt,)``, optional

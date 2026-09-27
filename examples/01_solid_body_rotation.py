@@ -28,7 +28,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from chem_transport import AdvectionMet, Grid, advect3d
+from mint import AdvectionMet, Grid, advect3d
 
 # --- case setup -------------------------------------------------------------
 N = 81            # horizontal cells (square domain)

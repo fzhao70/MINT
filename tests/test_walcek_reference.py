@@ -40,7 +40,7 @@ import os
 import numpy as np
 import pytest
 
-from chem_transport import advect1d, vadvct
+from mint import advect1d, vadvct
 
 CASES = os.path.join(os.path.dirname(__file__), "..", "reference", "cases.npz")
 

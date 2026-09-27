@@ -18,8 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from chem_transport import AdvectionMet, Grid, advect3d
-from chem_transport.advection.pressure import pressure_pre_update
+from mint import AdvectionMet, Grid, advect3d
+from mint.advection.pressure import pressure_pre_update
 
 DT = 300.0
 NTRANSPORT = 52

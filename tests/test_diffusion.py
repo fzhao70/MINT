@@ -28,7 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from chem_transport.diffusion import (
+from mint.diffusion import (
     DiffusionMet,
     diffuse_column,
     tri_solve,

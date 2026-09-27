@@ -11,7 +11,7 @@ What one call does, in order:
    cells; REAM simply restores them at the end, so transport may scribble on
    them in between.
 2. Floor the whole field at ``1e-25`` (``mint.cpp:306-313``).
-3. Per sub-step: :func:`~chem_transport.advection.advect3d`, then floor
+3. Per sub-step: :func:`~mint.advection.advect3d`, then floor
    negatives at ``1e-20`` over ``k = topk-1 ..`` (C ``K = TOPK..KX``,
    ``mint.cpp:369-380``), then the Kz diffusion tendency applied over the same
    range for **every** column including the lateral boundaries
@@ -188,7 +188,7 @@ class TransportDiagnostics(NamedTuple):
 
     Attributes
     ----------
-    advection : list of :class:`~chem_transport.advection.AdvectionDiagnostics`
+    advection : list of :class:`~mint.advection.AdvectionDiagnostics`
         One entry per sub-step.
     diffusion_mass_rel : array
         Per-column relative mass change from the Kz solve **before** its
@@ -225,16 +225,16 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
     q : array ``(nx, ny, nz, nt)``
         Mixing ratio, volume/volume. Promoted to ``state_dtype`` (float64) on
         entry: the sweeps drop to float32 internally and that split is what
-        keeps the mass exact (see :data:`chem_transport.WORK_DTYPE`).
+        keeps the mass exact (see :data:`mint.WORK_DTYPE`).
     met : :class:`TransportMet`
-    grid : :class:`~chem_transport.grid.Grid`
+    grid : :class:`~mint.grid.Grid`
     dt : scalar
         The full step, REAM's ``DT``. Split into ``nsub`` equal sub-steps.
     nsub : int
         Sub-steps per call. REAM starts at 1 and subdivides adaptively on a
         negative; see the module docstring for why that is fixed here.
     mw_ratio, ifhadv, dtype, fluxes, accum_dtype
-        Passed to :func:`~chem_transport.advection.advect3d`.
+        Passed to :func:`~mint.advection.advect3d`.
     idifu : bool
         C ``IDIFU``: run the Kz diffusion. REAM ships with it on
         (``ream.cpp:970``).
