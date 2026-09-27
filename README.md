@@ -18,7 +18,7 @@ coupler between the two is a separate project.
 ```python
 import numpy as np, mint
 
-grid = mint.Grid(nx=140, ny=90, nz=35, dx=36000.0, topk=2)
+grid = mint.Grid(nx=140, ny=90, nz=35, dx=36000.0)   # the shared chem_grid.Grid
 adv = mint.AdvectionMet(ub=..., vb=..., wb=..., dp=..., psb=..., xmsf=...)
 adv = mint.adjust_winds(adv, grid, dpdt=...)   # REAM's ADJUV: mass-consistent u, v, wb
 met = mint.TransportMet(
@@ -27,7 +27,7 @@ met = mint.TransportMet(
 )
 q = np.zeros((140, 90, 35, 52))       # (nx, ny, nz, ntracer), v/v
 
-q, diag = mint.mint(q, met, grid, dt=300.0)   # one transport step, all tracers
+q, diag = mint.mint(q, met, grid, dt=300.0, topk=2)   # one transport step, all tracers
 ```
 
 `mint.mint` mirrors REAM's `MINT`: advection, then the Kz diffusion tendency, over
@@ -85,13 +85,15 @@ ground disappears; see [Mass-consistent winds](#mass-consistent-winds).
 
 ```bash
 git clone git@github.com:fzhao70/MINT.git && cd MINT
-pip install -e .            # jax, jaxlib, numpy
+pip install -e .            # chem-grid, jax, jaxlib, numpy
 pip install -e '.[cuda13]'  # with CUDA wheels
 pip install -e '.[dev]'     # pytest, ruff
 pip install -e '.[bench]'   # matplotlib, for the examples and benchmark figures
 ```
 
-It requires Python 3.11+. Importing `mint` enables `jax_enable_x64`,
+It requires Python 3.11+. The grid is the shared
+[`Chem_Grid`](https://github.com/fzhao70/Chem_Grid) package's `chem_grid.Grid`,
+which pip installs from GitHub over SSH. Importing `mint` enables `jax_enable_x64`,
 because the tracer state must be float64 (see
 [Precision](#precision-hand-it-a-float64-state)).
 
@@ -99,7 +101,7 @@ because the tracer state must be float64 (see
 
 ## Inputs: shapes, dtypes and units
 
-`nt` is the number of tracers, and `topk` comes from the `Grid`. Every array is
+`nt` is the number of tracers, and `topk` is the argument passed to `mint.mint` / `advect3d`. Every array is
 C-ordered with the tracer axis last.
 
 ### The state
@@ -115,14 +117,21 @@ internally on their own (see [Precision](#precision-hand-it-a-float64-state)).
 Pass `state_dtype=None` to keep whatever dtype `q` arrives in. The lower-level
 `advect3d` and `vertical_diffusion` always keep the dtype they are given.
 
-### `Grid`: static scalars, hashable, usable as a `jit` static argument
+### `Grid` and the transport settings
 
-| field | type | units | meaning |
-|---|---|---|---|
-| `nx`, `ny`, `nz` | int | -- | domain dimensions; each must be >= 3 |
-| `dx` | float | m | grid spacing, a single scalar as in REAM |
-| `topk` | int | -- | top layers held as boundary; `1 <= topk <= nz-2` |
-| `g_p2m` | float | m/s^2 | gravity in `P2M`; REAM uses **9.8** here |
+`mint.Grid` is the shared `chem_grid.Grid`: static, hashable, usable as a
+`jit` static argument. The two transport-only settings are keyword arguments
+of `mint.mint` and `advect3d`, not grid fields.
+
+| name | where | type | units | meaning |
+|---|---|---|---|---|
+| `nx`, `ny`, `nz` | `Grid` | int | -- | domain dimensions; transport needs each >= 3 |
+| `dx` | `Grid` | float | m | grid spacing, a single scalar as in REAM |
+| `topk` | `mint(..., topk=)` | int | -- | top layers held as boundary; `1 <= topk <= nz-2`; **required**, and must equal `boundary.top`'s depth |
+| `g_p2m` | `mint(..., g_p2m=)` | float | m/s^2 | gravity in `P2M`; REAM's **9.8** by default (`mint.P2M_GRAVITY`) |
+
+`mint.check_grid(grid, topk)` runs these checks; `mint.mint` and `advect3d`
+call it themselves.
 
 ### `AdvectionMet`
 
@@ -341,11 +350,11 @@ inflow uses it, and restored afterwards:
 
 ```python
 # uniform background, optionally per tracer
-bc = mint.constant_boundary(grid, ntracer, value=[1.0, 0.25])
-q, diag = mint.mint(q, met, grid, dt, boundary=bc)
+bc = mint.constant_boundary(grid, ntracer, value=[1.0, 0.25], topk=topk)
+q, diag = mint.mint(q, met, grid, dt, topk=topk, boundary=bc)
 
 # or lift them out of a whole-domain array, as a boundary file gives you
-bc = mint.boundary_from_field(gcbc_field, grid)
+bc = mint.boundary_from_field(gcbc_field, grid, topk=topk)
 
 # or prescribe some faces and leave the rest as they are in q
 bc = mint.BoundaryValues(top=my_top, west=my_west)   # south/north/east stay put
@@ -733,7 +742,7 @@ mesh = Mesh(np.array(jax.devices()), ("tracers",))
 q = jax.device_put(q, NamedSharding(mesh, P(None, None, None, "tracers")))  # split the tracers
 met = jax.device_put(met, NamedSharding(mesh, P()))                        # copy the met to every GPU
 
-step = jax.jit(lambda q, m: mint.mint(q, m, grid, 300.0)[0])
+step = jax.jit(lambda q, m: mint.mint(q, m, grid, 300.0, topk=2)[0])
 q = step(q, met)        # each GPU steps its own tracers; q stays split between steps
 ```
 

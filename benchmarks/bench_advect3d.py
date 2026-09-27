@@ -86,10 +86,10 @@ def main():
     print("-" * 96)
 
     for name, (nx, ny, nz) in DOMAINS:
-        grid = Grid(nx, ny, nz, dx=36000.0, topk=1)
+        grid = Grid(nx, ny, nz, dx=36000.0)
         try:
             q, met = make_inputs(nx, ny, nz, nt)
-            step = jax.jit(lambda qq, mm, g=grid: advect3d(qq, mm, g, DT)[0])
+            step = jax.jit(lambda qq, mm, g=grid: advect3d(qq, mm, g, DT, topk=1)[0])
             press = jax.jit(lambda mm, g=grid: pressure_pre_update(mm, g, DT))
             t_press = timeit(press, met)
             t_step = timeit(step, q, met)

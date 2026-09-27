@@ -31,7 +31,7 @@ RATE = 1.0
 
 
 def build(u=5.0, kz_max=20.0, v=0.0):
-    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    grid = mint.Grid(NX, NY, NZ, dx=DX)
     adv = mint.AdvectionMet(
         ub=np.full((NX + 1, NY, NZ), u),
         vb=np.full((NX, NY + 1, NZ), v),
@@ -61,7 +61,7 @@ def evolve(nsteps, u=5.0, kz_max=20.0, v=0.0, history=False):
 
     @jax.jit
     def step(q):
-        q, d = mint.mint(q, met, grid, DT)
+        q, d = mint.mint(q, met, grid, DT, topk=TOPK)
         q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(jnp.asarray(RATE, q.dtype))
         return q, d.min_after, d.n_negative_advection, d.n_negative_diffusion
 
@@ -236,12 +236,12 @@ def test_source_injection_composes_with_mint():
     q = q.at[SRC_I, SRC_J, SRC_K[1], 0].add(RATE)
     assert float(q[SRC_I, SRC_J, SRC_K[1], 0]) == RATE
 
-    out, _ = mint.mint(q, met, grid, DT)
+    out, _ = mint.mint(q, met, grid, DT, topk=TOPK)
     # the source cell is interior and below topk, so transport must move it
     assert float(np.asarray(out)[SRC_I, SRC_J, SRC_K[1], 0]) < RATE
     assert float(np.asarray(out).sum()) > 0
     for k in SRC_K:
-        assert k >= grid.topk, "a source inside the restored top layers would vanish"
+        assert k >= TOPK, "a source inside the restored top layers would vanish"
 
 
 def test_long_run_is_differentiable():
@@ -255,7 +255,7 @@ def test_long_run_is_differentiable():
     def total_after(rate):
         q = jnp.zeros((NX, NY, NZ, nt), jnp.float64)
         for _ in range(10):
-            q, _ = mint.mint(q, met, grid, DT)
+            q, _ = mint.mint(q, met, grid, DT, topk=TOPK)
             q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(rate)
         return jnp.sum(q**2)
 
@@ -283,7 +283,7 @@ def test_substepping_removes_the_steady_state_jitter():
         @jax.jit
         def step(q):
             for _ in range(nsub):
-                q, _ = mint.mint(q, met, grid, DT / nsub)
+                q, _ = mint.mint(q, met, grid, DT / nsub, topk=TOPK)
                 q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(
                     jnp.asarray(RATE / nsub, q.dtype)
                 )

@@ -14,7 +14,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mint import AdvectionMet, Grid, advect3d
+import mint
+from mint import AdvectionMet, Grid, advect3d, check_grid
 
 DX = 36000.0
 DT = 300.0
@@ -64,7 +65,7 @@ def interior_mass(q, ps, grid, t=0, mw=1.0):
         np.sum(
             np.asarray(ps, np.float64)[sl]
             * np.asarray(q, np.float64)[sl + (t,)]
-            * grid.p2m
+            * mint.grid.p2m(grid.dx)
             * mw
         )
     )
@@ -77,10 +78,11 @@ def test_zero_wind_is_an_exact_noop():
     """No wind, constant thickness: every sweep must be the identity, and
     ``ALPHA`` must come out exactly 1 in all three directions."""
     nx, ny, nz, nt = 9, 8, 7, 2
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz)
     q = cone(nx, ny, nz, nt) + 0.5
-    q_new, diag = advect3d(q, met, grid, DT)
+    q_new, diag = advect3d(q, met, grid, DT, topk=topk)
     np.testing.assert_array_equal(np.asarray(q_new), q)
     np.testing.assert_array_equal(np.asarray(diag.alpha_max), np.ones((3, nt)))
     for f in (diag.xflux, diag.yflux, diag.zflux):
@@ -90,10 +92,11 @@ def test_zero_wind_is_an_exact_noop():
 def test_constant_field_is_preserved_under_uniform_flow():
     """A spatially constant tracer is an exact steady state of advection."""
     nx, ny, nz, nt = 9, 8, 7, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=10.0, v=-6.0)
     q = np.full((nx, ny, nz, nt), 2.5, np.float32)
-    q_new, _ = advect3d(q, met, grid, DT)
+    q_new, _ = advect3d(q, met, grid, DT, topk=topk)
     np.testing.assert_allclose(np.asarray(q_new), q, rtol=1e-6, atol=1e-6)
 
 
@@ -114,11 +117,12 @@ def test_mass_budget_identity():
     coincide; see :func:`interior_mass`.
     """
     nx, ny, nz, nt = 11, 10, 9, 2
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=9.0, v=-5.0, w=1.0e-5)
     q = cone(nx, ny, nz, nt) + 0.2
 
-    q_new, diag = advect3d(q, met, grid, DT)
+    q_new, diag = advect3d(q, met, grid, DT, topk=topk)
 
     for t in range(nt):
         m0 = interior_mass(q, met.dp, grid, t)
@@ -138,14 +142,15 @@ def test_mass_budget_holds_over_many_steps():
     which is exactly what the pressure pre-update is for.
     """
     nx, ny, nz, nt = 13, 12, 8, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=10.0)  # Courant 0.083
     q = cone(nx, ny, nz, nt) + 0.1
 
     m0 = interior_mass(q, met.dp, grid)
     total_tf = 0.0
     for _ in range(10):
-        q, diag = advect3d(q, met, grid, DT)
+        q, diag = advect3d(q, met, grid, DT, topk=topk)
         total_tf += float(np.asarray(diag.tf, np.float64)[:, 0].sum())
         # a uniform wind is non-divergent, so the pressure never moves
         np.testing.assert_allclose(np.asarray(diag.tpsz)[1:-1, 1:-1], DP0, rtol=1e-6)
@@ -163,11 +168,12 @@ def test_no_new_extrema_beyond_the_alpha_rescale():
     ``ALPHA`` genuinely can and does push values outside the original range
     (the README's scheme summary)."""
     nx, ny, nz, nt = 11, 10, 9, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=12.0, v=8.0)
     q = cone(nx, ny, nz, nt)
 
-    q_new, diag = advect3d(q, met, grid, DT)
+    q_new, diag = advect3d(q, met, grid, DT, topk=topk)
     a = float(np.asarray(diag.alpha_max).max())
     assert np.asarray(q_new).max() <= q.max() * max(a, 1.0) + 1e-6
     assert np.asarray(q_new).min() >= -1e-12, "advection produced negatives"
@@ -181,15 +187,16 @@ def test_tracers_are_independent():
     The met fields are shared, so this checks the tracer axis is genuinely a
     batch axis and nothing leaks across it."""
     nx, ny, nz = 9, 8, 7
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=11.0, v=-7.0, w=2e-5)
     rng = np.random.default_rng(7)
     q = rng.random((nx, ny, nz, 3)).astype(np.float32) + 0.1
     mw = np.array([1.0, 46.0 / 28.9, 48.0 / 28.9], np.float32)
 
-    together, _ = advect3d(q, met, grid, DT, mw_ratio=mw)
+    together, _ = advect3d(q, met, grid, DT, topk=topk, mw_ratio=mw)
     for t in range(3):
-        alone, _ = advect3d(q[..., t : t + 1], met, grid, DT, mw_ratio=mw[t : t + 1])
+        alone, _ = advect3d(q[..., t : t + 1], met, grid, DT, topk=topk, mw_ratio=mw[t : t + 1])
         # Not bit-exact: the ALPHA mass sums are reductions whose shape depends
         # on the number of tracers, so XLA may order them differently, and a
         # 1-ulp change in ALPHA moves every cell on that line by 1 ulp.
@@ -209,12 +216,13 @@ def test_mw_ratio_cancels_in_alpha_but_scales_the_fluxes():
     cancels out of ``ALPHA`` and cannot affect ``q`` -- but it does scale the
     reported fluxes linearly (the README's Deviations section)."""
     nx, ny, nz = 9, 8, 7
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=11.0, v=-7.0)
     q = cone(nx, ny, nz, 1) + 0.3
 
-    q1, d1 = advect3d(q, met, grid, DT, mw_ratio=np.array([1.0], np.float32))
-    q2, d2 = advect3d(q, met, grid, DT, mw_ratio=np.array([4.0], np.float32))
+    q1, d1 = advect3d(q, met, grid, DT, topk=topk, mw_ratio=np.array([1.0], np.float32))
+    q2, d2 = advect3d(q, met, grid, DT, topk=topk, mw_ratio=np.array([4.0], np.float32))
     np.testing.assert_allclose(np.asarray(q1), np.asarray(q2), rtol=1e-6, atol=1e-9)
     np.testing.assert_allclose(
         np.asarray(d2.xflux), 4.0 * np.asarray(d1.xflux), rtol=1e-6, atol=1e-3
@@ -225,15 +233,16 @@ def test_ifhadv_false_leaves_only_vertical_transport():
     """C ``IFHADV`` gates the two horizontal updates but not the vertical one
     (``advection.cpp:602,652,727``)."""
     nx, ny, nz = 9, 8, 7
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=11.0, v=-7.0)  # no vertical wind
     q = cone(nx, ny, nz, 1) + 0.3
 
-    q_off, _ = advect3d(q, met, grid, DT, ifhadv=False)
+    q_off, _ = advect3d(q, met, grid, DT, topk=topk, ifhadv=False)
     # with w == 0 the vertical sweep is the identity, so nothing should move
     np.testing.assert_allclose(np.asarray(q_off), q, rtol=1e-6, atol=1e-7)
 
-    q_on, _ = advect3d(q, met, grid, DT, ifhadv=True)
+    q_on, _ = advect3d(q, met, grid, DT, topk=topk, ifhadv=True)
     assert not np.allclose(np.asarray(q_on), q), "horizontal advection did nothing"
 
 
@@ -243,11 +252,11 @@ def test_topk_holds_the_upper_layers_out_of_horizontal_transport():
     run ``K = TOPK+1..KX`` while the vertical runs ``K = 2..KX``."""
     nx, ny, nz = 9, 8, 8
     topk = 3
-    grid = Grid(nx, ny, nz, dx=DX, topk=topk)
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=12.0, v=-8.0)  # horizontal only
     q = cone(nx, ny, nz, 1, centre=(nx // 2, ny // 2, 2)) + 0.3
 
-    q_new, _ = advect3d(q, met, grid, DT)
+    q_new, _ = advect3d(q, met, grid, DT, topk=topk)
     qn = np.asarray(q_new)
     # layers above topk are untouched (no vertical wind to move them either)
     np.testing.assert_allclose(qn[:, :, :topk], q[:, :, :topk], rtol=0, atol=0)
@@ -257,21 +266,22 @@ def test_topk_holds_the_upper_layers_out_of_horizontal_transport():
 
 def test_grid_rejects_bad_configuration():
     with pytest.raises(ValueError, match="topk"):
-        Grid(9, 8, 7, dx=DX, topk=0)
+        check_grid(Grid(9, 8, 7, dx=DX), topk=0)
     with pytest.raises(ValueError, match="at least 3"):
-        Grid(2, 8, 7, dx=DX)
+        check_grid(Grid(2, 8, 7, dx=DX), topk=1)
     with pytest.raises(ValueError, match="interior layers"):
-        Grid(9, 8, 7, dx=DX, topk=6)
+        check_grid(Grid(9, 8, 7, dx=DX), topk=6)
 
 
 # ------------------------------------------------------------ jit / gradients
 
 
 def _float64_cone_case(nx=9, ny=8, nz=7, nt=1, *, u=11.0, v=-7.0, w=1e-5):
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=u, v=v, w=w, dtype=np.float64)
     q = jnp.asarray(cone(nx, ny, nz, nt, dtype=np.float64) + 0.2)
-    return grid, met, q
+    return grid, met, q, topk
 
 
 def test_jit_matches_eager_for_a_single_sweep():
@@ -279,13 +289,13 @@ def test_jit_matches_eager_for_a_single_sweep():
     ``jit`` and eager agree to a few float64 ulp. They are not bit-identical:
     eager dispatches each op separately while ``jit`` fuses the scan body, and
     the ``optimization_barrier`` in ``mass_change`` interacts with that."""
-    grid, met, q = _float64_cone_case(v=0.0, w=0.0)
+    grid, met, q, topk = _float64_cone_case(v=0.0, w=0.0)
     # dtype=float64 explicitly: the library default runs the sweeps in float32
     # (the README's Precision section), and this test is about jit-vs-eager determinism, which
     # only has a 1e-14 answer in double.
-    f = jax.jit(lambda qq: advect3d(qq, met, grid, DT, dtype=jnp.float64)[0])
+    f = jax.jit(lambda qq: advect3d(qq, met, grid, DT, topk=topk, dtype=jnp.float64)[0])
     a = np.asarray(f(q))
-    b = np.asarray(advect3d(q, met, grid, DT, dtype=jnp.float64)[0])
+    b = np.asarray(advect3d(q, met, grid, DT, topk=topk, dtype=jnp.float64)[0])
     np.testing.assert_allclose(a, b, rtol=1e-14, atol=1e-15)
 
 
@@ -311,14 +321,14 @@ def test_imxmn_ties_amplify_round_off_across_sweeps():
     # float64 sweeps throughout, so the only perturbation is jit-vs-eager
     # round-off -- which is the point of the test.
     def run(qq, met, grid, jit):
-        f = (lambda x: advect3d(x, met, grid, DT, dtype=jnp.float64)[0])
+        f = (lambda x: advect3d(x, met, grid, DT, topk=topk, dtype=jnp.float64)[0])
         return np.asarray((jax.jit(f) if jit else f)(qq))
 
-    grid, met, q = _float64_cone_case(v=0.0, w=0.0)
+    grid, met, q, topk = _float64_cone_case(v=0.0, w=0.0)
     one = run(q, met, grid, True)
     assert np.abs(one - run(q, met, grid, False)).max() < 1e-14
 
-    grid, met, q = _float64_cone_case()  # all three sweeps
+    grid, met, q, topk = _float64_cone_case()  # all three sweeps
     three_jit = run(q, met, grid, True)
     three_eager = run(q, met, grid, False)
     spread = np.abs(three_jit - three_eager).max()
@@ -331,10 +341,10 @@ def test_imxmn_ties_amplify_round_off_across_sweeps():
 
 def test_reverse_mode_works_through_the_driver():
     """Gradients need the whole driver differentiable, not just the kernels."""
-    grid, met, q = _float64_cone_case()
+    grid, met, q, topk = _float64_cone_case()
 
     def objective(q_):
-        out, _ = advect3d(q_, met, grid, DT)
+        out, _ = advect3d(q_, met, grid, DT, topk=topk)
         return jnp.sum(out**2)
 
     g = np.asarray(jax.grad(objective)(q))
@@ -347,17 +357,18 @@ def test_zero_mass_line_does_not_produce_nan():
     REAM's unguarded ``ALPHA`` division would be 0/0. See
     ``advect3d._alpha``: the guard returns 1 and keeps gradients finite."""
     nx, ny, nz, nt = 9, 8, 7, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=11.0, v=-7.0, w=1e-5)
     q = np.zeros((nx, ny, nz, nt), np.float32)
     q[4, 4, 3, 0] = 1.0  # a single nonzero cell; most lines are empty
 
-    q_new, diag = advect3d(q, met, grid, DT)
+    q_new, diag = advect3d(q, met, grid, DT, topk=topk)
     assert np.all(np.isfinite(np.asarray(q_new))), "zero-mass line produced NaN"
     assert np.all(np.isfinite(np.asarray(diag.alpha_max)))
 
     def objective(q_):
-        out, _ = advect3d(q_, met, grid, DT)
+        out, _ = advect3d(q_, met, grid, DT, topk=topk)
         return jnp.sum(out**2)
 
     g = np.asarray(jax.grad(objective)(jnp.asarray(q, jnp.float64)))
@@ -402,7 +413,8 @@ def test_blob_moves_downwind(axis, wind, sign):
     convention the way REAM means it. Displacement direction does.
     """
     nx, ny, nz, nt = 15, 15, 13, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     kwargs = {"x": "u", "y": "v", "z": "w"}[axis]
     met = uniform_met(nx, ny, nz, **{kwargs: wind})
     q = cone(nx, ny, nz, nt, centre=(nx // 2, ny // 2, nz // 2)) + 0.05
@@ -410,7 +422,7 @@ def test_blob_moves_downwind(axis, wind, sign):
     iax = "xyz".index(axis)
     c0 = _centroid(q, iax)
     for _ in range(4):
-        q, _ = advect3d(q, met, grid, DT)
+        q, _ = advect3d(q, met, grid, DT, topk=topk)
     c1 = _centroid(q, iax)
 
     moved = c1 - c0
@@ -426,7 +438,8 @@ def test_horizontal_translation_speed_is_right():
     A factor-of-two error in the Courant number, or ``dx`` vs ``dx/xmsf``
     confusion, would show up here and nowhere else in the suite."""
     nx, ny, nz, nt = 21, 9, 7, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     u = 24.0  # Courant 0.2 per step
     met = uniform_met(nx, ny, nz, u=u)
     # No background here, deliberately: a uniform background has its centroid
@@ -438,7 +451,7 @@ def test_horizontal_translation_speed_is_right():
     nsteps = 10
     c0 = _centroid(q, 0)
     for _ in range(nsteps):
-        q, _ = advect3d(q, met, grid, DT)
+        q, _ = advect3d(q, met, grid, DT, topk=topk)
     moved = _centroid(q, 0) - c0
     expected = nsteps * u * DT / DX  # 2.0 cells
     # Walcek is not exactly centroid-preserving, but it is close; allow 10%
@@ -456,7 +469,8 @@ def test_solid_body_rotation_conserves_and_stays_bounded():
     two sweeps against each other with a consistent pressure field.
     """
     n, nz, nt = 21, 5, 1
-    grid = Grid(n, n, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(n, n, nz, dx=DX)
     c = (n - 1) / 2.0
     omega = 0.2 * DX / (DT * c)  # keeps the corner Courant number near 0.2
 
@@ -477,7 +491,7 @@ def test_solid_body_rotation_conserves_and_stays_bounded():
 
     total_tf = 0.0
     for _ in range(20):
-        q, diag = advect3d(q, met, grid, DT)
+        q, diag = advect3d(q, met, grid, DT, topk=topk)
         total_tf += float(np.asarray(diag.tf, np.float64)[:, 0].sum())
         np.testing.assert_allclose(np.asarray(diag.tpsz)[1:-1, 1:-1], DP0, rtol=1e-6)
 
@@ -502,7 +516,8 @@ def test_fluxes_off_changes_nothing_but_the_flux_fields():
     ``walcek_h``/``walcek_v`` is wrong. See the README's Performance section.
     """
     nx, ny, nz, nt = 11, 10, 9, 3
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     rng = np.random.default_rng(4)
     met = uniform_met(nx, ny, nz, u=13.0, v=-9.0, w=2e-5)
     met = met._replace(
@@ -513,8 +528,8 @@ def test_fluxes_off_changes_nothing_but_the_flux_fields():
     q = cone(nx, ny, nz, nt) + 0.3
     mw = np.array([1.0, 46.0 / 28.9, 48.0 / 28.9], np.float32)
 
-    on_q, on_d = advect3d(q, met, grid, DT, mw_ratio=mw)
-    off_q, off_d = advect3d(q, met, grid, DT, mw_ratio=mw, fluxes=False)
+    on_q, on_d = advect3d(q, met, grid, DT, topk=topk, mw_ratio=mw)
+    off_q, off_d = advect3d(q, met, grid, DT, topk=topk, mw_ratio=mw, fluxes=False)
 
     np.testing.assert_array_equal(np.asarray(off_q), np.asarray(on_q))
     for name in ("em", "tf", "alpha_max", "tpsz"):
@@ -566,7 +581,8 @@ def test_split_precision_makes_alpha_conserve_exactly():
     -1.9e-5 for a float32 state. See the README's Precision section.
     """
     nx, ny, nz, nt = 11, 10, 5, 1
-    grid = Grid(nx, ny, nz, dx=DX, topk=1)
+    topk = 1
+    grid = Grid(nx, ny, nz, dx=DX)
     met = jax.tree.map(
         lambda a: jnp.asarray(a, jnp.float64),
         uniform_met(nx, ny, nz, u=11.0, v=-7.0, dtype=np.float64),
@@ -578,7 +594,7 @@ def test_split_precision_makes_alpha_conserve_exactly():
         # separate kernels per call, and the suite's cumulative in-process
         # compilation cache is large enough to matter.
         step = jax.jit(
-            lambda qq: advect3d(qq, met, grid, DT, fluxes=False, dtype=dtype)
+            lambda qq: advect3d(qq, met, grid, DT, topk=topk, fluxes=False, dtype=dtype)
         )
         qq, total = q, 0.0
         for _ in range(10):
@@ -586,7 +602,7 @@ def test_split_precision_makes_alpha_conserve_exactly():
             total += float(np.asarray(d.tf, np.float64)[:, 0].sum())
         m0 = float(np.sum(np.asarray(q, np.float64)[1:-1, 1:-1, 1:]))
         m1 = float(np.sum(np.asarray(qq, np.float64)[1:-1, 1:-1, 1:]))
-        return abs(m1 - m0 - total / (grid.p2m * DP0)) / m0, qq
+        return abs(m1 - m0 - total / (mint.grid.p2m(grid.dx) * DP0)) / m0, qq
 
     d_split, q_split = drift(jnp.float32)   # the library default
     d_full, q_full = drift(jnp.float64)     # float64 state and float64 sweeps

@@ -110,7 +110,7 @@ def adjust_winds(met, grid, dpdt=None, *, return_residual=False):
     met : :class:`~mint.grid.AdvectionMet`
         ``ub``, ``vb``, ``dp``, ``psb`` and ``xmsf`` are read; ``wb`` is
         **ignored and rebuilt**, as REAM zeroes ``WB`` before ``ADJUV``.
-    grid : :class:`~mint.grid.Grid`
+    grid : :class:`chem_grid.Grid`
     dpdt : array ``(nx, ny, nz)``, optional
         Layer pressure-thickness tendency in mb/s, REAM's ``WRF.DPDT =
         (DP_next - DP)/interval`` (``read_wrf.cpp:1549``). Defaults to zero,

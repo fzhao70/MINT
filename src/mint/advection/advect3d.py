@@ -40,6 +40,8 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
+from ..grid import P2M_GRAVITY, check_grid
+from ..grid import p2m as _p2m
 from .pressure import pressure_pre_update
 from .walcek_h import advect1d
 from .walcek_v import vadvct
@@ -223,8 +225,8 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
     return q_inner, flux, em, tf, alpha
 
 
-def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
-             fluxes=True, dtype=None):
+def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=None,
+             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY):
     """One 3-D advection step for every tracer at once.
 
     Parameters
@@ -232,9 +234,13 @@ def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
     q : array ``(nx, ny, nz, nt)``
         Mixing ratio, volume/volume, ``q[..., 0, :]`` the model top.
     met : :class:`~mint.grid.AdvectionMet`
-    grid : :class:`~mint.grid.Grid`
+    grid : :class:`chem_grid.Grid`
     dt : scalar
         Step, REAM's ``DTIN``.
+    topk : int
+        Top layers held as boundary, REAM's ``TOPK``; required, see
+        :func:`~mint.grid.check_grid`. The horizontal sweeps cover layers
+        ``topk..nz-1``.
     mw_ratio : array ``(nt,)``, optional
         C ``FMWL = FFMWL/28.9``. It cancels exactly in ``ALPHA`` but does scale
         the flux and ``em`` diagnostics. Defaults to ones, which leaves the
@@ -264,12 +270,16 @@ def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
         float32 state. Pass ``dtype=jnp.float64`` to run the sweeps in double
         too, which costs 2.3x and buys accuracy in the field but nothing in
         conservation. See the README's Precision section.
+    g_p2m : float
+        Gravity in ``P2M = dx**2*100/g``; REAM's 9.8 by default
+        (:data:`~mint.grid.P2M_GRAVITY`).
 
     Returns
     -------
     q_new : array ``(nx, ny, nz, nt)``
     diag : :class:`AdvectionDiagnostics`
     """
+    check_grid(grid, topk)
     nx, ny, nz = grid.shape
     q = jnp.asarray(q)
     if q.ndim != 4:
@@ -292,7 +302,7 @@ def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
     dp, psb, xmsf = jnp.asarray(met.dp), jnp.asarray(met.psb), jnp.asarray(met.xmsf)
     dxy = grid.dx / xmsf
     xmsf2 = xmsf * xmsf
-    p2m = jnp.asarray(grid.p2m, q.dtype)
+    p2m = jnp.asarray(_p2m(grid.dx, g_p2m), q.dtype)
 
     # Pressure fields stay in the met dtype for the mass sums; `lo` makes the
     # working-precision copies the kernels see.
@@ -304,7 +314,7 @@ def advect3d(q, met, grid, dt, *, mw_ratio=None, ifhadv=True, accum_dtype=None,
     dt_w = jnp.asarray(dt, work)
 
     xs, ys = slice(1, nx - 1), slice(1, ny - 1)
-    ks = slice(grid.topk, nz)  # C K = KBx..KE with KBx = TOPK+1, KE = KX
+    ks = slice(topk, nz)  # C K = KBx..KE with KBx = TOPK+1, KE = KX
 
     xflux = yflux = zflux = None
     if fluxes:

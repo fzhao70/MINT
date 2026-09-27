@@ -87,9 +87,9 @@ def test_default_split_conserves_a_closed_domain_like_float64(seed):
     the still-face fix the default split missed this by ~1e-9 per step."""
     nx, ny, nz, nt = 11, 9, 8, 3
     met = _closed_met(nx, ny, nz, seed)
-    grid = mint.Grid(nx, ny, nz, dx=20000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=20000.0)
     q0 = jnp.asarray(0.5 + np.random.default_rng(seed + 10).random((nx, ny, nz, nt)))
-    q1, diag = mint.advect3d(q0, met, grid, DT)
+    q1, diag = mint.advect3d(q0, met, grid, DT, topk=1)
     w0 = (np.asarray(met.dp) / np.asarray(met.xmsf)[:, :, None] ** 2)[..., None]
     w1 = (np.asarray(diag.tpsz) / np.asarray(met.xmsf)[:, :, None] ** 2)[..., None]
     blk = (slice(1, nx - 1), slice(1, ny - 1), slice(1, nz))
@@ -167,23 +167,23 @@ def test_keep_from_is_validated():
 
 def _tiny():
     nx, ny, nz = 6, 5, 6
-    grid = mint.Grid(nx, ny, nz, dx=36000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=36000.0)
     dp = np.full((nx, ny, nz), 20.0)
     adv = mint.AdvectionMet(ub=np.full((nx + 1, ny, nz), 3.0), vb=np.zeros((nx, ny + 1, nz)),
                           wb=np.zeros((nx, ny, nz)), dp=dp, psb=dp.sum(2),
                           xmsf=np.ones((nx, ny)))
     dif = mint.DiffusionMet(dzq=np.full((nx, ny, nz), 300.0), xzb=np.full((nx, ny, nz), 5.0),
                           den=np.full((nx, ny, nz), 2.5e25))
-    return grid, mint.TransportMet(adv, dif), np.ones((nx, ny, nz, 2), np.float32)
+    return grid, mint.TransportMet(adv, dif), np.ones((nx, ny, nz, 2), np.float32), 1
 
 
 def test_mint_state_defaults_to_float64():
-    grid, met, q = _tiny()
-    out, _ = mint.mint(q, met, grid, DT)
+    grid, met, q, topk = _tiny()
+    out, _ = mint.mint(q, met, grid, DT, topk=topk)
     assert out.dtype == jnp.float64
 
 
 def test_mint_state_dtype_none_keeps_the_input_dtype():
-    grid, met, q = _tiny()
-    out, _ = mint.mint(q, met, grid, DT, state_dtype=None)
+    grid, met, q, topk = _tiny()
+    out, _ = mint.mint(q, met, grid, DT, topk=topk, state_dtype=None)
     assert out.dtype == jnp.float32

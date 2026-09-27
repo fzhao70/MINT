@@ -32,7 +32,7 @@ def _met(nx, ny, nz, seed, wind=20.0):
 @pytest.mark.parametrize("dt", [300.0, 45.0])
 def test_pre_update_returns_the_next_dp(shape, dt):
     nx, ny, nz = shape
-    grid = mint.Grid(nx, ny, nz, dx=20000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=20000.0)
     met = _met(nx, ny, nz, seed=sum(shape))
     dpdt = (np.random.default_rng(7).random((nx, ny, nz)) - 0.5) * 1e-3
     adj, res = mint.adjust_winds(met, grid, dpdt, return_residual=True)
@@ -46,7 +46,7 @@ def test_pre_update_returns_the_next_dp(shape, dt):
 
 
 def test_dpdt_defaults_to_holding_dp_fixed():
-    grid = mint.Grid(8, 7, 6, dx=20000.0, topk=1)
+    grid = mint.Grid(8, 7, 6, dx=20000.0)
     met = _met(8, 7, 6, seed=3)
     tpsz = mint.pressure_pre_update(mint.adjust_winds(met, grid), grid, 300.0)[2]
     np.testing.assert_allclose(np.asarray(tpsz)[1:-1, 1:-1], met.dp[1:-1, 1:-1],
@@ -55,7 +55,7 @@ def test_dpdt_defaults_to_holding_dp_fixed():
 
 def test_incoming_wb_is_ignored():
     """REAM zeroes WB before ADJUV; the result must not depend on it."""
-    grid = mint.Grid(8, 7, 6, dx=20000.0, topk=1)
+    grid = mint.Grid(8, 7, 6, dx=20000.0)
     met = _met(8, 7, 6, seed=4)
     a = mint.adjust_winds(met, grid)
     b = mint.adjust_winds(met._replace(wb=np.zeros_like(met.wb)), grid)
@@ -67,7 +67,7 @@ def test_consistent_winds_come_back_unchanged():
     """A horizontally non-divergent flow with dp fixed has nothing to adjust:
     u and v are returned as they were and wb is zero."""
     nx, ny, nz = 12, 10, 5
-    grid = mint.Grid(nx, ny, nz, dx=20000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=20000.0)
     def still_ends(n):
         """sin(pi s) on corners 1..n-1, exactly zero there and outside
         (np.sin(np.pi) is 1.2e-16, not 0)."""
@@ -99,7 +99,7 @@ def test_tracer_that_reaches_the_ground_is_not_lost():
     it, and the tracer with it. With the adjusted winds the same met conserves
     the tracer across steps."""
     nx, ny, nz = 8, 8, 12
-    grid = mint.Grid(nx, ny, nz, dx=20000.0, topk=1)
+    grid = mint.Grid(nx, ny, nz, dx=20000.0)
     rng = np.random.default_rng(5)
     dp = np.broadcast_to(np.linspace(40, 90, nz), (nx, ny, nz)).copy()
     raw = mint.AdvectionMet(
@@ -117,8 +117,8 @@ def test_tracer_that_reaches_the_ground_is_not_lost():
     def budget_residual(met):
         met = jax.tree.map(jnp.asarray, met)
         q, d = mint.mint(jnp.asarray(q0), mint.TransportMet(met, _no_diffusion(nx, ny, nz)),
-                       grid, 300.0, idifu=False)
-        p2m = grid.p2m
+                       grid, 300.0, topk=1, idifu=False)
+        p2m = mint.grid.p2m(grid.dx)
         m0 = float((q0[1:-1, 1:-1, 1:] * w).sum()) * p2m
         m1 = float((np.asarray(q)[1:-1, 1:-1, 1:] * w).sum()) * p2m
         tf = float(np.asarray(d.advection[0].tf).sum())

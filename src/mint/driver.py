@@ -54,7 +54,7 @@ import jax.numpy as jnp
 
 from .advection import advect3d
 from .diffusion import DiffusionMet, vertical_diffusion
-from .grid import AdvectionMet
+from .grid import P2M_GRAVITY, AdvectionMet, check_grid
 
 __all__ = [
     "BoundaryValues",
@@ -92,7 +92,8 @@ class BoundaryValues(NamedTuple):
     west, east : ``(ny, nz, nt)``
         The ``i = 0`` and ``i = nx-1`` rings.
     top : ``(nx, ny, topk, nt)``
-        The top ``grid.topk`` layers.
+        The top ``topk`` layers; its depth must equal the ``topk`` passed to
+        :func:`mint`.
 
     These are Dirichlet values and they are *not* inert: the advection sweeps
     read them as the inflow source, so what you put here flows into the domain.
@@ -108,7 +109,7 @@ class BoundaryValues(NamedTuple):
     top: object = None
 
 
-def boundary_from_field(q, grid):
+def boundary_from_field(q, grid, *, topk):
     """Extract a :class:`BoundaryValues` from a full ``(nx, ny, nz, nt)`` field.
 
     Useful when the boundary data arrives as a whole-domain array, which is how
@@ -119,11 +120,11 @@ def boundary_from_field(q, grid):
     return BoundaryValues(
         south=q[:, 0], north=q[:, ny - 1],
         west=q[0, :], east=q[nx - 1, :],
-        top=q[:, :, : grid.topk],
+        top=q[:, :, :topk],
     )
 
 
-def constant_boundary(grid, ntracer, value=0.0, dtype=None):
+def constant_boundary(grid, ntracer, value=0.0, dtype=None, *, topk):
     """A :class:`BoundaryValues` with one value everywhere.
 
     ``value`` may be a scalar or anything broadcastable to ``(ntracer,)``, so
@@ -141,7 +142,7 @@ def constant_boundary(grid, ntracer, value=0.0, dtype=None):
         north=jnp.broadcast_to(v, (nx, nz, ntracer)),
         west=jnp.broadcast_to(v, (ny, nz, ntracer)),
         east=jnp.broadcast_to(v, (ny, nz, ntracer)),
-        top=jnp.broadcast_to(v, (nx, ny, grid.topk, ntracer)),
+        top=jnp.broadcast_to(v, (nx, ny, topk, ntracer)),
     )
 
 
@@ -150,18 +151,20 @@ def apply_boundary(q, boundary, grid):
 
     Rings first, then the top layers, which is REAM's restore order
     (``mint.cpp:656-681``) -- so a cell belonging to both a ring and the top
-    ends up with the top value. ``None`` fields are skipped.
+    ends up with the top value. ``None`` fields are skipped. The number of top
+    layers written is ``boundary.top``'s own depth.
     """
     q = jnp.asarray(q)
     nx, ny, nz = grid.shape
     if q.shape[:3] != grid.shape:
         raise ValueError(f"q grid {q.shape[:3]} does not match grid {grid.shape}")
     nt = q.shape[3]
+    ntop = None if boundary.top is None else jnp.shape(boundary.top)[2]
 
     want = {
         "south": (nx, nz, nt), "north": (nx, nz, nt),
         "west": (ny, nz, nt), "east": (ny, nz, nt),
-        "top": (nx, ny, grid.topk, nt),
+        "top": (nx, ny, ntop, nt),
     }
     for name, shape in want.items():
         v = getattr(boundary, name)
@@ -179,7 +182,7 @@ def apply_boundary(q, boundary, grid):
     if boundary.east is not None:
         q = q.at[nx - 1, :].set(jnp.asarray(boundary.east, q.dtype))
     if boundary.top is not None:
-        q = q.at[:, :, : grid.topk].set(jnp.asarray(boundary.top, q.dtype))
+        q = q.at[:, :, :ntop].set(jnp.asarray(boundary.top, q.dtype))
     return q
 
 
@@ -215,9 +218,10 @@ class TransportDiagnostics(NamedTuple):
     min_after: object
 
 
-def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
+def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
          dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
-         restore_boundaries=True, boundary=None, state_dtype=jnp.float64):
+         restore_boundaries=True, boundary=None, state_dtype=jnp.float64,
+         g_p2m=P2M_GRAVITY):
     """One transport step for every tracer, REAM's ``MINT``.
 
     Parameters
@@ -227,13 +231,18 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
         entry: the sweeps drop to float32 internally and that split is what
         keeps the mass exact (see :data:`mint.WORK_DTYPE`).
     met : :class:`TransportMet`
-    grid : :class:`~mint.grid.Grid`
+    grid : :class:`chem_grid.Grid`
     dt : scalar
         The full step, REAM's ``DT``. Split into ``nsub`` equal sub-steps.
+    topk : int
+        Top layers held as boundary, REAM's ``TOPK``. Required -- it is a
+        transport setting, not grid geometry, and must match the depth of
+        ``boundary.top`` when a boundary is given (see
+        :func:`~mint.grid.check_grid`).
     nsub : int
         Sub-steps per call. REAM starts at 1 and subdivides adaptively on a
         negative; see the module docstring for why that is fixed here.
-    mw_ratio, ifhadv, dtype, fluxes, accum_dtype
+    mw_ratio, ifhadv, dtype, fluxes, accum_dtype, g_p2m
         Passed to :func:`~mint.advection.advect3d`.
     idifu : bool
         C ``IDIFU``: run the Kz diffusion. REAM ships with it on
@@ -267,6 +276,11 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
     q_new : array ``(nx, ny, nz, nt)``
     diag : :class:`TransportDiagnostics`
     """
+    check_grid(grid, topk)
+    if boundary is not None and boundary.top is not None and jnp.shape(boundary.top)[2] != topk:
+        raise ValueError(
+            f"boundary.top holds {jnp.shape(boundary.top)[2]} layers but topk={topk}"
+        )
     q = jnp.asarray(q) if state_dtype is None else jnp.asarray(q, state_dtype)
     if q.ndim != 4:
         raise ValueError(f"q must be (nx, ny, nz, ntracer), got shape {q.shape}")
@@ -281,19 +295,19 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
         # cells, so applying them only at the end would advect last step's
         # boundary into the domain.
         q = apply_boundary(q, boundary, grid)
-    saved = _boundary_values(q, grid) if restore_boundaries else None
+    saved = _boundary_values(q, grid, topk) if restore_boundaries else None
 
     # mint.cpp:306-313 -- floor before doing anything.
     q = jnp.maximum(q, jnp.asarray(FLOOR_ENTRY, q.dtype))
 
     # C K = TOPK..KX, one layer above where the horizontal sweeps start.
-    ka = slice(grid.topk - 1, nz)
+    ka = slice(topk - 1, nz)
     # The float32 solve's mass rescale is confined to the transported interior,
     # k = topk.., so none of its correction lands on a held layer that the
     # restore is about to overwrite. Layer topk-1 still receives REAM's
     # tendency, unrescaled. The same with or without the restore, so the
     # interior does not depend on that switch.
-    keep_from = grid.topk
+    keep_from = topk
     dt_sub = jnp.asarray(dt, q.dtype) / nsub
 
     adv_diags = []
@@ -303,8 +317,8 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
 
     for _ in range(nsub):
         q, adv = advect3d(
-            q, met.advection, grid, dt_sub, mw_ratio=mw_ratio, ifhadv=ifhadv,
-            accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype,
+            q, met.advection, grid, dt_sub, topk=topk, mw_ratio=mw_ratio, ifhadv=ifhadv,
+            accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype, g_p2m=g_p2m,
         )
         adv_diags.append(adv)
 
@@ -330,7 +344,7 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
     min_after = jnp.min(q, axis=(0, 1, 2))  # REAM's ANEG
 
     if saved is not None:
-        q = _restore_boundaries(q, saved, grid)
+        q = _restore_boundaries(q, saved, grid, topk)
 
     return q, TransportDiagnostics(
         advection=adv_diags,
@@ -341,22 +355,22 @@ def mint(q, met, grid, dt, *, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
     )
 
 
-def _boundary_values(q, grid):
+def _boundary_values(q, grid, topk):
     """The cells ``MINT`` saves and restores: the outer rings in ``x`` and
     ``y`` and the top ``topk`` layers (``mint.cpp:269-290``)."""
     nx, ny, _ = grid.shape
     return (
         q[:, 0], q[:, ny - 1],          # south and north rings
         q[0, :], q[nx - 1, :],          # west and east rings
-        q[:, :, : grid.topk],           # top layers
+        q[:, :, :topk],                 # top layers
     )
 
 
-def _restore_boundaries(q, saved, grid):
+def _restore_boundaries(q, saved, grid, topk):
     """Put them back, in REAM's order: rings first, then the top layers, so a
     cell in both wins as a top-layer value."""
     nx, ny, _ = grid.shape
     south, north, west, east, top = saved
     q = q.at[:, 0].set(south).at[:, ny - 1].set(north)
     q = q.at[0, :].set(west).at[nx - 1, :].set(east)
-    return q.at[:, :, : grid.topk].set(top)
+    return q.at[:, :, :topk].set(top)

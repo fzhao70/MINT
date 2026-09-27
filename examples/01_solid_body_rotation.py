@@ -28,6 +28,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+import mint
 from mint import AdvectionMet, Grid, advect3d
 
 # --- case setup -------------------------------------------------------------
@@ -95,13 +96,13 @@ def interior_mass(q, grid):
     """Mass over the block the sweeps conserve (xmsf == 1, uniform dp)."""
     nx, ny, nz = grid.shape
     sl = (slice(1, nx - 1), slice(1, ny - 1), slice(1, nz))
-    return float(np.sum(np.asarray(q, np.float64)[sl] * DP0 * grid.p2m))
+    return float(np.sum(np.asarray(q, np.float64)[sl] * DP0 * mint.grid.p2m(grid.dx)))
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
     omega = 2.0 * np.pi / (NSTEPS * DT)
-    grid = Grid(N, N, NZ, dx=DX, topk=1)
+    grid = Grid(N, N, NZ, dx=DX)
     met = jax.tree.map(jnp.asarray, rotation_met(N, NZ, omega, DX))
     q0 = initial_field(N, NZ)
     q = jnp.asarray(q0)
@@ -113,7 +114,7 @@ def main():
 
     @jax.jit
     def step(q):
-        qn, diag = advect3d(q, met, grid, DT)
+        qn, diag = advect3d(q, met, grid, DT, topk=1)
         return qn, diag.tf, diag.alpha_max, diag.tpsz
 
     m0 = interior_mass(q0, grid)

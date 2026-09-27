@@ -66,7 +66,7 @@ def run(met, grid, dp, days):
     @jax.jit
     def day(q):
         def one(q, _):
-            return mint.mint(q, met, grid, mc.DT)[0], None
+            return mint.mint(q, met, grid, mc.DT, topk=mc.TOPK)[0], None
         q, _ = lax.scan(one, q, None, length=mc.STEPS_PER_DAY)
         return q, mass(q), sfc(q)
 

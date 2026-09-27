@@ -149,7 +149,7 @@ def build(open_domain):
         ub = ub + uh
     kz = KZ_MAX / (1.0 + np.exp(-(np.arange(NZ) - (NZ - 7)) * 0.9))
     kz[:TOPK] = 0.0                             # no exchange with the held top layer
-    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    grid = mint.Grid(NX, NY, NZ, dx=DX)
     full = lambda a: np.broadcast_to(a, (NX, NY, NZ)).copy()
     met = mint.TransportMet(
         advection=mint.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=full(dp),
@@ -216,15 +216,15 @@ def boundary_flux(adv):
 def run(cfg, days, open_domain):
     grid, met, dp = build(open_domain)
     st, work = cfg["state"], cfg["dtype"]
-    w = jnp.asarray(dp[TOPK:], jnp.float64)[None, None, :, None] * grid.p2m
+    w = jnp.asarray(dp[TOPK:], jnp.float64)[None, None, :, None] * mint.grid.p2m(grid.dx)
     mass = lambda q: (interior(q).astype(jnp.float64) * w).sum((0, 1, 2))
 
     if open_domain:
         nt = 2
         q = jnp.zeros((NX, NY, NZ, nt), st)
-        bc = mint.constant_boundary(grid, nt, value=[1.0, 0.0], dtype=st)
+        bc = mint.constant_boundary(grid, nt, value=[1.0, 0.0], dtype=st, topk=TOPK)
         si, sj, sk, src = NX // 4, NY // 2, NZ - 3, 0.5
-        s_mass = jnp.array([0.0, src * dp[sk] * grid.p2m])
+        s_mass = jnp.array([0.0, src * dp[sk] * mint.grid.p2m(grid.dx)])
     else:
         q = jnp.asarray(initial_closed(), st)
         bc = None
@@ -232,7 +232,7 @@ def run(cfg, days, open_domain):
     def one(carry, _):
         q, acc = carry
         m0 = mass(q)
-        q, d = mint.mint(q, met, grid, DT, dtype=work, fluxes=True, boundary=bc,
+        q, d = mint.mint(q, met, grid, DT, topk=TOPK, dtype=work, fluxes=True, boundary=bc,
                        state_dtype=st)
         adv = d.advection[0]
         net, gross = boundary_flux(adv)
@@ -290,7 +290,7 @@ def run_advection_only(nsteps):
     @jax.jit
     def many(q):
         def one(q, _):
-            q = mint.advect3d(q, met.advection, grid, DT, fluxes=False)[0]
+            q = mint.advect3d(q, met.advection, grid, DT, topk=TOPK, fluxes=False)[0]
             qi = interior(q)
             return q, (qi.min((0, 1, 2)), qi.max((0, 1, 2)))
         return lax.scan(one, q, None, length=nsteps)

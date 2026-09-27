@@ -76,7 +76,7 @@ def build(u, kz_max):
     ``DP`` untouched and any mass change is transport's rather than an
     inconsistency between the wind and the pressure.
     """
-    grid = mint.Grid(NX, NY, NZ, dx=DX, topk=TOPK)
+    grid = mint.Grid(NX, NY, NZ, dx=DX)
     dp = np.full((NX, NY, NZ), DP_TOTAL / NZ)
     adv = mint.AdvectionMet(
         ub=np.full((NX + 1, NY, NZ), u),
@@ -114,7 +114,7 @@ def run(u, kz_max, nsteps, snapshots=()):
 
     @jax.jit
     def step(q):
-        q, d = mint.mint(q, met, grid, DT)
+        q, d = mint.mint(q, met, grid, DT, topk=TOPK)
         # constant source: one cell per tracer, at that tracer's height
         q = q.at[SOURCE_I, SOURCE_J, src_idx, jnp.arange(nt)].add(add)
         return q, d.min_after, d.n_negative_advection

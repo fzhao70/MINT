@@ -377,7 +377,7 @@ def vertical_diffusion(q, met, dt, *, nstep=NSTEP_REAM, tendency_dtype=None,
     keep_from : int
         First layer whose tendency the caller keeps; forwarded to
         :func:`diffuse_column`, which then rescales only layers
-        ``keep_from..``. :func:`~mint.mint` passes ``grid.topk``,
+        ``keep_from..``. :func:`~mint.mint` passes ``topk``,
         the first layer its boundary restore does not overwrite.
 
     Returns

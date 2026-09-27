@@ -112,11 +112,11 @@ def first_chunk(kind, cells, nt, platform):
     return chunk
 
 
-def step_fns(grid):
+def step_fns(grid, topk=2):
     return {
-        "mint": jax.jit(lambda q, m: mint.mint(q, m, grid, DT, fluxes=False)[0]),
+        "mint": jax.jit(lambda q, m: mint.mint(q, m, grid, DT, topk=topk, fluxes=False)[0]),
         "advection": jax.jit(lambda q, m: mint.advect3d(q, m.advection, grid, DT,
-                                                      fluxes=False)[0]),
+                                                      topk=topk, fluxes=False)[0]),
         "diffusion": jax.jit(lambda q, m: mint.vertical_diffusion(q, m.diffusion, DT)[0]),
     }
 
@@ -177,7 +177,7 @@ def bench(cases, repeat, warmup, label, platform, device, max_step_s, path):
         todo = [k for k in KINDS if k not in skip]
         if not todo:
             break
-        grid = mint.Grid(nx, ny, nz, dx=36000.0, topk=2)
+        grid = mint.Grid(nx, ny, nz, dx=36000.0)
         try:
             met = make_met(nx, ny, nz)
         except Exception as exc:

@@ -39,6 +39,7 @@ WORK_DTYPE = "float32"
 __version__ = "0.1.0"
 
 __all__ = [
+    "P2M_GRAVITY",
     "WORK_DTYPE",
     "AdvectionDiagnostics",
     "AdvectionMet",
@@ -53,6 +54,7 @@ __all__ = [
     "advect3d",
     "apply_boundary",
     "boundary_from_field",
+    "check_grid",
     "constant_boundary",
     "diffuse_column",
     "mint",
@@ -85,4 +87,4 @@ from .driver import (
     constant_boundary,
     mint,
 )
-from .grid import AdvectionMet, Grid
+from .grid import P2M_GRAVITY, AdvectionMet, Grid, check_grid

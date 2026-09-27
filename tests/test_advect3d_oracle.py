@@ -53,11 +53,11 @@ def _fixture(seed, nx=9, ny=8, nz=7, topk=1, background=0.5):
         xmsf=(0.95 + 0.1 * f32(nx, ny)).astype(np.float32),
     )
     q = (background + f32(nx, ny, nz, 1)).astype(np.float32)
-    grid = Grid(nx, ny, nz, dx=DX, topk=topk)
-    return grid, met, q
+    grid = Grid(nx, ny, nz, dx=DX)
+    return grid, met, q, topk
 
 
-def _run_oracle(grid, met, q, mw, ifhadv=True):
+def _run_oracle(grid, met, q, mw, topk, ifhadv=True):
     from seq_advect3d import advect_seq
 
     return advect_seq(
@@ -65,21 +65,21 @@ def _run_oracle(grid, met, q, mw, ifhadv=True):
         np.asarray(met.ub), np.asarray(met.vb), np.asarray(met.wb),
         np.asarray(met.dp), np.asarray(met.psb),
         float(grid.dx), np.asarray(met.xmsf), float(DT),
-        grid.topk, float(mw), ifhadv,
+        topk, float(mw), ifhadv,
     )
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
 @pytest.mark.parametrize("topk", [1, 2])
 def test_matches_oracle(seed, topk):
-    grid, met, q = _fixture(seed, topk=topk)
+    grid, met, q, topk = _fixture(seed, topk=topk)
     mw = 46.0 / 28.9
 
     q_jax, diag = advect3d(
-        q, met, grid, np.float32(DT),
+        q, met, grid, np.float32(DT), topk=topk,
         mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
     )
-    q_ref, ref = _run_oracle(grid, met, q, mw)
+    q_ref, ref = _run_oracle(grid, met, q, mw, topk)
 
     assert np.all(np.isfinite(q_ref)), "oracle produced non-finite values"
 
@@ -111,13 +111,13 @@ def test_matches_oracle(seed, topk):
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_matches_oracle_flux_diagnostics(seed):
-    grid, met, q = _fixture(seed)
+    grid, met, q, topk = _fixture(seed)
     mw = 48.0 / 28.9
     _, diag = advect3d(
-        q, met, grid, np.float32(DT),
+        q, met, grid, np.float32(DT), topk=topk,
         mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
     )
-    _, ref = _run_oracle(grid, met, q, mw)
+    _, ref = _run_oracle(grid, met, q, mw, topk)
 
     for name in ("xflux", "yflux", "zflux"):
         got = np.asarray(getattr(diag, name), np.float64)[..., 0]
@@ -134,13 +134,13 @@ def test_matches_oracle_flux_diagnostics(seed):
 
 
 def test_ifhadv_false_matches_oracle():
-    grid, met, q = _fixture(5)
+    grid, met, q, topk = _fixture(5)
     mw = 1.0
     q_jax, _ = advect3d(
-        q, met, grid, np.float32(DT), mw_ratio=np.array([mw], np.float32),
+        q, met, grid, np.float32(DT), topk=topk, mw_ratio=np.array([mw], np.float32),
         accum_dtype=jnp.float32, ifhadv=False,
     )
-    q_ref, _ = _run_oracle(grid, met, q, mw, ifhadv=False)
+    q_ref, _ = _run_oracle(grid, met, q, mw, topk, ifhadv=False)
     np.testing.assert_allclose(
         np.asarray(q_jax, np.float64)[..., 0], np.asarray(q_ref, np.float64),
         rtol=5e-5, atol=5e-5 * np.abs(q_ref).max(),
@@ -151,11 +151,11 @@ def test_float64_accumulation_is_a_small_improvement_not_a_change():
     """The production default accumulates ``ALPHA`` in float64. Confirm that
     only moves ``q`` by float32 round-off relative to REAM's own float32
     arithmetic -- i.e. it is a precision fix, not a different scheme."""
-    grid, met, q = _fixture(11)
+    grid, met, q, topk = _fixture(11)
     mw = np.array([1.0], np.float32)
-    q32, d32 = advect3d(q, met, grid, np.float32(DT), mw_ratio=mw,
+    q32, d32 = advect3d(q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw,
                         accum_dtype=jnp.float32)
-    q64, d64 = advect3d(q, met, grid, np.float32(DT), mw_ratio=mw,
+    q64, d64 = advect3d(q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw,
                         accum_dtype=jnp.float64)
     a32 = np.asarray(q32, np.float64)
     a64 = np.asarray(q64, np.float64)
