@@ -1,8 +1,29 @@
-# MINT
+<div align="center">
 
-[![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
-![JAX](https://img.shields.io/badge/built%20with-JAX-orange)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
+  <img alt="MINT" src="assets/banner-light.svg" width="860">
+</picture>
+
+<p>
+  <a href="LICENSE"><img alt="license: MPL 2.0" src="https://img.shields.io/badge/license-MPL%202.0-6366F1?style=flat-square"></a>
+  <img alt="python: 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="built with: JAX" src="https://img.shields.io/badge/built%20with-JAX-0EA5E9?style=flat-square">
+  <img alt="runs on: GPU | CPU" src="https://img.shields.io/badge/runs%20on-GPU%20%7C%20CPU-10B981?style=flat-square">
+  <img alt="differentiable: jit + grad" src="https://img.shields.io/badge/differentiable-jit%20%2B%20grad-A855F7?style=flat-square">
+</p>
+
+<p>
+  <a href="#-install"><b>Install</b></a> ·
+  <a href="#-inputs-shapes-dtypes-and-units"><b>Inputs</b></a> ·
+  <a href="#-evaluation"><b>Evaluation</b></a> ·
+  <a href="#-multiple-gpus"><b>Multiple GPUs</b></a> ·
+  <a href="#-deviations-from-ream"><b>Deviations</b></a> ·
+  <a href="#-examples"><b>Examples</b></a>
+</p>
+
+</div>
 
 **MINT** is a pure-Python, GPU-capable, differentiable port of the tracer
 transport in REAM, the Regional chEmical trAnsport Model. It implements Walcek
@@ -41,9 +62,9 @@ well as all-float64 does.
 `ADJUV`/`ADJW` step: it adjusts `u` and `v` and rebuilds `wb` from continuity,
 so the air mass the winds carry matches the next step's `dp`. Skip it with
 winds that don't already satisfy continuity, and tracer that reaches the
-ground disappears; see [Mass-consistent winds](#mass-consistent-winds).
+ground disappears; see [Mass-consistent winds](#-mass-consistent-winds).
 
-**At a glance** (details and reproduction commands under [Evaluation](#evaluation)):
+**At a glance** (details and reproduction commands under [Evaluation](#-evaluation)):
 
 | | |
 |---|---|
@@ -54,34 +75,34 @@ ground disappears; see [Mass-consistent winds](#mass-consistent-winds).
 | Speed, one full step, 150×150×35, 52 tracers | 72 ms on an RTX 4070 Ti vs 3.1 s on a 16-core Ryzen 9 5950X; the GPU is ~40-50× faster from 100×100 grids or 32 tracers up |
 | Tests | 1325, passing on CPU (JAX 0.11.2) |
 
-## Contents
+## 📑 Contents
 
-- [Install](#install)
-- [Inputs: shapes, dtypes and units](#inputs-shapes-dtypes-and-units)
-- [What is implemented](#what-is-implemented)
-- [The scheme, in brief](#the-scheme-in-brief)
-- [Mass-consistent winds](#mass-consistent-winds)
-- [Boundary conditions](#boundary-conditions)
-- [Precision: hand it a float64 state](#precision-hand-it-a-float64-state)
-- [Evaluation](#evaluation)
+- [Install](#-install)
+- [Inputs: shapes, dtypes and units](#-inputs-shapes-dtypes-and-units)
+- [What is implemented](#-what-is-implemented)
+- [The scheme, in brief](#-the-scheme-in-brief)
+- [Mass-consistent winds](#-mass-consistent-winds)
+- [Boundary conditions](#-boundary-conditions)
+- [Precision: hand it a float64 state](#-precision-hand-it-a-float64-state)
+- [Evaluation](#-evaluation)
   - [Agreement with the REAM C++](#1-agreement-with-the-ream-c)
   - [A sequential oracle for the drivers](#2-a-sequential-numpy-oracle-for-the-drivers)
   - [Idealised physics tests](#3-idealised-physics-tests)
   - [Mass conservation](#4-mass-conservation)
   - [Runtime scaling](#5-runtime-scaling)
-- [Multiple GPUs](#multiple-gpus)
-- [Known limitations](#known-limitations)
-- [Reproducibility, and a genuine discontinuity](#reproducibility-and-a-genuine-discontinuity)
-- [Deviations from REAM](#deviations-from-ream)
-- [Index conventions](#index-conventions)
-- [Examples](#examples)
-- [Repository layout](#repository-layout)
-- [License](#license)
-- [References](#references)
+- [Multiple GPUs](#-multiple-gpus)
+- [Known limitations](#-known-limitations)
+- [Reproducibility, and a genuine discontinuity](#-reproducibility-and-a-genuine-discontinuity)
+- [Deviations from REAM](#-deviations-from-ream)
+- [Index conventions](#-index-conventions)
+- [Examples](#-examples)
+- [Repository layout](#-repository-layout)
+- [License](#-license)
+- [References](#-references)
 
 ---
 
-## Install
+## 📦 Install
 
 ```bash
 git clone git@github.com:fzhao70/MINT.git && cd MINT
@@ -95,11 +116,11 @@ It requires Python 3.11+. The grid is the shared
 [`Chem_Grid`](https://github.com/fzhao70/Chem_Grid) package's `chem_grid.Grid`,
 which pip installs from GitHub over SSH. Importing `mint` enables `jax_enable_x64`,
 because the tracer state must be float64 (see
-[Precision](#precision-hand-it-a-float64-state)).
+[Precision](#-precision-hand-it-a-float64-state)).
 
 ---
 
-## Inputs: shapes, dtypes and units
+## 📥 Inputs: shapes, dtypes and units
 
 `nt` is the number of tracers, and `topk` is the argument passed to `mint.mint` / `advect3d`. Every array is
 C-ordered with the tracer axis last.
@@ -113,7 +134,7 @@ C-ordered with the tracer axis last.
 `mint` promotes `q` to float64 on entry (`state_dtype=jnp.float64`, the
 default). This is a requirement, not a style preference: a float32 state
 drifts, and the mass rescale cannot repair it. The operators drop to float32
-internally on their own (see [Precision](#precision-hand-it-a-float64-state)).
+internally on their own (see [Precision](#-precision-hand-it-a-float64-state)).
 Pass `state_dtype=None` to keep whatever dtype `q` arrives in. The lower-level
 `advect3d` and `vertical_diffusion` always keep the dtype they are given.
 
@@ -160,7 +181,7 @@ Pass the met fields in **float64** as well. They carry no tracer axis, so they
 cost `1/nt` of the state's memory and are effectively free. The mass
 bookkeeping also reads the pressure fields directly, and rounding the geometry
 is the first of the two traps under
-[Precision](#precision-hand-it-a-float64-state).
+[Precision](#-precision-hand-it-a-float64-state).
 
 ### `BoundaryValues` (optional)
 
@@ -171,7 +192,7 @@ is the first of the two traps under
 | `top` | `(nx, ny, topk, nt)` | layers `0 .. topk-1` |
 
 Any field may be `None`, which leaves that face as it is in `q`. See
-[Boundary conditions](#boundary-conditions).
+[Boundary conditions](#-boundary-conditions).
 
 ### Other arguments
 
@@ -191,7 +212,7 @@ The `Grid` constructor rejects the degenerate cases.
 
 ---
 
-## What is implemented
+## 🧩 What is implemented
 
 | Module | REAM original | What it does |
 |---|---|---|
@@ -212,7 +233,7 @@ added on its own whenever it is wanted.
 
 ---
 
-## The scheme, in brief
+## 🧮 The scheme, in brief
 
 Walcek's 1-D sweep is a recurrence along the swept axis and independent across
 every other axis. That makes it a good fit for a GPU: a `lax.scan` along the
@@ -250,14 +271,14 @@ thickness-weighted column sums telescope, because each `h` cancels against the
 `1/h` inside its own coefficient, leaving exactly `h[j]`. So `sum(C*h)` is
 invariant, and REAM's runtime 2% mass check can never fire. It also means the
 operator is fragile to rounding, which is the subject of
-[Precision](#precision-hand-it-a-float64-state). Unit row sums additionally
+[Precision](#-precision-hand-it-a-float64-state). Unit row sums additionally
 make a constant *concentration* profile a fixed point, up to the rounding of
 `1 + a_up + a_dn`. A constant *mixing ratio* is not one; see
-[Known limitations](#known-limitations).
+[Known limitations](#-known-limitations).
 
 ---
 
-## Mass-consistent winds
+## 🌀 Mass-consistent winds
 
 **The winds must carry exactly the air-mass change between one step's `dp` and
 the next, or tracer is created and destroyed at every step.** The advection
@@ -298,7 +319,7 @@ the air mass its `dp` expects. `residual` is the surface-face `wb` implied by
 continuity, which the transport assumes is zero; after the adjustment it is
 round-off. Column residuals at round-off level are treated as zero, so winds
 that already satisfy continuity come back unchanged, with still faces still
-exactly zero (see [Deviations](#deviations-from-ream), item 5, for why that
+exactly zero (see [Deviations](#-deviations-from-ream), item 5, for why that
 matters).
 
 Measured with `benchmarks/ground_trap.py` in a closed domain. A tracer layer
@@ -323,7 +344,7 @@ is `float`), `DSIG` taken per column as `dp/sum(dp)` (REAM's `DSIG` whenever
 
 ---
 
-## Boundary conditions
+## 🧱 Boundary conditions
 
 REAM does not use ghost cells. Instead, `MINT` saves the boundary values, lets
 transport overwrite them, and restores them at the end of the step
@@ -415,7 +436,7 @@ model's behaviour, not a bug in the setup.
 
 ---
 
-## Precision: hand it a float64 state
+## 🎯 Precision: hand it a float64 state
 
 **The tracer state must be float64; the sweeps and the solve run in float32 by
 default.** That split is the only configuration that is both fast and
@@ -471,7 +492,7 @@ step (~1e-4 per model year) where float64 did not:
 - **The diffusion rescale spilling into the held top layer.** The
   whole-column rescale also scaled layers that `mint` then overwrites.
 
-Both are now fixed ([Deviations](#deviations-from-ream), items 2 and 5); the
+Both are now fixed ([Deviations](#-deviations-from-ream), items 2 and 5); the
 full-domain measurements under [Mass conservation](#4-mass-conservation) are
 taken with the fixes in place.
 
@@ -479,7 +500,7 @@ What the split buys is *conservation*, not float64 *accuracy*. After ten
 steps, the float32 sweeps differ from float64 by ~2% in the field. The reason
 is that the `IMXMN` extremum test is a tie comparison and therefore
 discontinuous; see
-[Reproducibility](#reproducibility-and-a-genuine-discontinuity).
+[Reproducibility](#-reproducibility-and-a-genuine-discontinuity).
 
 Two traps, both already dealt with in the code:
 
@@ -492,7 +513,7 @@ Two traps, both already dealt with in the code:
 
 ---
 
-## Evaluation
+## ✅ Evaluation
 
 Five independent lines of evidence. Everything below can be reproduced from
 this repository with the command given in each subsection.
@@ -618,7 +639,7 @@ Relative change in domain mass, measured on the final code:
 | one `advect3d` step | -2.3e-16 … 0 | -1.4e-16 … +1.3e-16 |
 | one full `mint` step | -2.3e-16 … 0 | -1.4e-16 … 0 |
 | 576 full steps (2 days), met from `adjust_winds` | -3.8e-15 … -1.5e-15 | -4.6e-14 … +4.0e-15 |
-| before the fixes in [Deviations](#deviations-from-ream) 2 and 5 | about -2e-9 (advection) and +4e-9 to +5e-9 (diffusion) **per step** | unchanged |
+| before the fixes in [Deviations](#-deviations-from-ream) 2 and 5 | about -2e-9 (advection) and +4e-9 to +5e-9 (diffusion) **per step** | unchanged |
 
 Ranges are over the four tracers.
 
@@ -631,7 +652,7 @@ kept layers to 1e-13 whether or not the held top layer holds tracer.
 
 **The winds' own mass consistency matters far more than precision.** The
 `ground_trap.png` result under
-[Mass-consistent winds](#mass-consistent-winds) shows the scale: 99.4% of a
+[Mass-consistent winds](#-mass-consistent-winds) shows the scale: 99.4% of a
 sinking tracer lost in 10 days with a biased `w`, and none with
 `adjust_winds`.
 
@@ -717,14 +738,14 @@ the chunk is a 2.5x win and costs nothing.
 Levers not yet pulled, in order of expected value:
 - Spreading the tracers over several GPUs. It needs no communication between
   them, so it should scale near-linearly; see
-  [Multiple GPUs](#multiple-gpus).
+  [Multiple GPUs](#-multiple-gpus).
 - Transporting fewer tracers. REAM advects 52 of ~274 species because the rest
   are short-lived, and cutting 500 to 150 is a 3.3x speed-up that no GPU
   tuning provides.
 
 ---
 
-## Multiple GPUs
+## 🔀 Multiple GPUs
 
 MINT runs on several GPUs by **splitting the tracers** between them. Every
 tracer is transported independently: the Walcek sweeps, the `ALPHA` mass
@@ -758,7 +779,7 @@ tested on four simulated devices (JAX's CPU backend with
 |---|---|
 | work spread across devices | yes: the output stays split over all four |
 | cross-device communication in the compiled step | none: no all-reduce, all-gather or other collective |
-| agreement with a single-device run | to float32 round-off, 3.6e-7 relative. Not bit-identical: separate devices compile the float32 sweeps with slightly different rounding, the same kind of difference as CPU against GPU ([Reproducibility](#reproducibility-and-a-genuine-discontinuity)) |
+| agreement with a single-device run | to float32 round-off, 3.6e-7 relative. Not bit-identical: separate devices compile the float32 sweeps with slightly different rounding, the same kind of difference as CPU against GPU ([Reproducibility](#-reproducibility-and-a-genuine-discontinuity)) |
 | mass conservation while split, closed domain, 50 full steps | 1.5e-14 |
 
 **What to expect on real GPUs.**
@@ -777,12 +798,12 @@ avoids that entirely.
 
 ---
 
-## Known limitations
+## 🚧 Known limitations
 
 - **The winds must be mass-consistent.** A `wb` that doesn't satisfy
   continuity with `ub`, `vb` and the next `dp` creates or destroys air, and
   tracer, every step; it is worst at the ground. Build the winds with
-  `adjust_winds` ([Mass-consistent winds](#mass-consistent-winds)).
+  `adjust_winds` ([Mass-consistent winds](#-mass-consistent-winds)).
 - **A well-mixed tracer is not a fixed point of the Kz diffusion.** Like REAM
   (`mint.cpp:207`), the operator diffuses number concentration `q*den`, not
   mixing ratio. Wherever density falls with height, that adds an upward flux
@@ -794,7 +815,7 @@ avoids that entirely.
   takes the flux through an end face with `u >= 0` from its recurrence, which
   is accurate to ~1e-7 of the line's mass flux. At a face whose wind is
   exactly zero it is now exactly zero
-  ([Deviations](#deviations-from-ream), item 5). At a face with a tiny but
+  ([Deviations](#-deviations-from-ream), item 5). At a face with a tiny but
   non-zero wind, such as 1e-17 m/s from round-off, the ~1e-7 remainder
   returns. `adjust_winds` treats round-off residuals as zero for this reason.
   Real boundary winds are orders of magnitude larger, and there the error is
@@ -811,7 +832,7 @@ avoids that entirely.
 
 ---
 
-## Reproducibility, and a genuine discontinuity
+## 🔁 Reproducibility, and a genuine discontinuity
 
 `IMXMN`, Walcek's local-extremum flag, is a tie comparison:
 `q[i] >= max(q[i-1], q[i+1]) || q[i] <= min(...)`. On a *flat* region every
@@ -834,7 +855,7 @@ really is discontinuous.
 
 ---
 
-## Deviations from REAM
+## 🔬 Deviations from REAM
 
 Everything else is a faithful transcription, down to reproducing REAM's own
 inconsistencies: `g = 9.81` in `ADVECT1D`'s flux conversion against `9.8` in
@@ -850,7 +871,7 @@ five are departures, each deliberate:
    cannot change any result REAM would have produced.
 2. **The diffusion solve defaults to float32** with a mass rescale, where REAM
    uses float64 throughout (see
-   [Precision](#precision-hand-it-a-float64-state)). Two details keep this
+   [Precision](#-precision-hand-it-a-float64-state)). Two details keep this
    exact:
    - The float32 solution is applied as an *increment* on the float64 state,
      `C + (x32 - C32)`. A layer the solve leaves alone therefore comes back
@@ -897,7 +918,7 @@ fidelity only.
 
 ---
 
-## Index conventions
+## 🧭 Index conventions
 
 Getting these wrong is the main way a port of this scheme fails.
 
@@ -921,7 +942,7 @@ Getting these wrong is the main way a port of this scheme fails.
 
 ---
 
-## Examples
+## 💡 Examples
 
 ```bash
 python examples/01_solid_body_rotation.py          # ~8 s
@@ -945,7 +966,7 @@ integration checks.
 
 ---
 
-## Repository layout
+## 📁 Repository layout
 
 ```
 MINT/
@@ -964,7 +985,21 @@ map and the record of the decisions everything else depends on.
 
 ---
 
-## License
+## 🔗 Part of the JaxREAM family
+
+`mint` is one of the standalone libraries that [JaxREAM](https://github.com/fzhao70/JaxREAM) couples into a full regional chemical transport model. Each library works on its own, with arrays in and arrays out.
+
+<table><tr>
+<td align="center" width="96"><a href="https://github.com/fzhao70/JaxREAM"><img src="assets/modules/jaxream.svg" width="40" alt="jaxream"><br><b>jaxream</b></a><br>coupler</td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/SMVGEAR"><img src="assets/modules/smvgear.svg" width="40" alt="smvgear"><br><b>smvgear</b></a><br>chemistry</td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/MINT"><img src="assets/modules/mint.svg" width="40" alt="mint"><br><b>mint</b></a><br><i>this repo</i></td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/DepConv"><img src="assets/modules/depconv.svg" width="40" alt="depconv"><br><b>depconv</b></a><br>deposition</td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/FastJ"><img src="assets/modules/fastj.svg" width="40" alt="fastj"><br><b>fastj</b></a><br>photolysis</td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/EMIS_GEOS"><img src="assets/modules/emis_geos.svg" width="40" alt="emis_geos"><br><b>emis_geos</b></a><br>emissions</td>
+<td align="center" width="96"><a href="https://github.com/fzhao70/Chem_Grid"><img src="assets/modules/chem_grid.svg" width="40" alt="chem_grid"><br><b>chem_grid</b></a><br>grid</td>
+</tr></table>
+
+## 📄 License
 
 MINT is released under the [Mozilla Public License 2.0](LICENSE) (MPL-2.0).
 You may use, modify and distribute it, including in larger works under other
@@ -976,7 +1011,7 @@ included; `reference/build.sh` reads it from a local checkout you supply.
 
 ---
 
-## References
+## 📚 References
 
 - Walcek, C. J. (2000), *Minor flux adjustment near mixing ratio extremes for
   simplified yet highly accurate monotonic calculation of tracer advection*,
@@ -984,3 +1019,10 @@ included; `reference/build.sh` reads it from a local checkout you supply.
 - REAM source files cited throughout: `advection.cpp`, `mint.cpp`,
   `emissions.cpp`, `intrdat.cpp`, `read_wrf.cpp`, `read_kfeta.cpp`,
   `ream.cpp`, `tracers.cpp`, `constants.cpp`.
+
+<div align="center">
+<br>
+<a href="https://github.com/fzhao70/JaxREAM"><img src="assets/logo.svg" width="56" alt="mint in the JaxREAM family"></a>
+<br>
+<sub>Part of the <a href="https://github.com/fzhao70/JaxREAM">JaxREAM</a> family of modular JAX atmospheric-chemistry libraries</sub>
+</div>
