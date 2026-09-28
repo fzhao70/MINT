@@ -103,9 +103,13 @@ def make_state(nx, ny, nz, nt, seed=1):
 GPU_CT_BUDGET = {"mint": 64e6, "advection": 64e6, "diffusion": 128e6}
 
 
+CPU_CHUNK = None  # --cpu-chunk: tracer chunk on the CPU too (host memory), None = whole
+STREAM = False    # --gpu-stream: state stays on the host; each chunk goes over and back
+
+
 def first_chunk(kind, cells, nt, platform):
     if platform != "gpu":
-        return nt
+        return nt if CPU_CHUNK is None else min(nt, CPU_CHUNK)
     chunk = nt
     while chunk > 1 and chunk * cells > GPU_CT_BUDGET[kind]:
         chunk = -(-chunk // 2)
@@ -133,11 +137,20 @@ def time_chunked(fn, q, met, chunk, repeat, warmup):
     ``compile_s``), then ``repeat`` timed ones. Returns (compile_s, best_s).
     The chunks are put on the device before the clock starts."""
     nt = q.shape[3]
-    chunks = [jax.device_put(q[..., i:i + chunk]) for i in range(0, nt, chunk)]
-    jax.block_until_ready(chunks)
+    if STREAM:
+        # The state does not fit on the device: keep it on the host and time the
+        # transfers too (each chunk to the device, stepped, and back).
+        chunks = [np.ascontiguousarray(q[..., i:i + chunk]) for i in range(0, nt, chunk)]
 
-    def run():
-        jax.block_until_ready([fn(c, met) for c in chunks])
+        def run():
+            for c in chunks:
+                np.asarray(fn(jax.device_put(c), met))
+    else:
+        chunks = [jax.device_put(q[..., i:i + chunk]) for i in range(0, nt, chunk)]
+        jax.block_until_ready(chunks)
+
+        def run():
+            jax.block_until_ready([fn(c, met) for c in chunks])
 
     t0 = time.perf_counter()
     run()  # compiles every distinct chunk shape
@@ -166,10 +179,13 @@ def time_case(fn, q, met, repeat, warmup, chunk):
             chunk = -(-chunk // 2)
 
 
-def bench(cases, repeat, warmup, label, platform, device, max_step_s, path):
+def bench(cases, repeat, warmup, label, platform, device, max_step_s, path, keep=()):
     """``cases`` is a list of (nx, ny, nz, nt), in increasing size. The CSV at
-    ``path`` is rewritten after every case, so a crash loses nothing done."""
+    ``path`` is rewritten after every case, so a crash loses nothing done.
+    ``keep``: rows already in that CSV to write back alongside the new ones
+    (``--tracers`` adds points without rerunning the rest)."""
     rows, skip = [], set()
+    keep = list(keep)
     print(f"\n== {label} ({platform}) ==")
     print(f"{'grid':>14} {'nt':>5} {'cells':>9} {'kind':>10} {'chunk':>6} "
           f"{'compile':>9} {'step':>11} {'Mct/s':>8}")
@@ -198,7 +214,7 @@ def bench(cases, repeat, warmup, label, platform, device, max_step_s, path):
                        cells=cells, kind=kind, chunk=chunk, compile_s=comp, step_s=t,
                        mct_per_s=cells * nt / t / 1e6)
             rows.append(row)
-            write_csv(rows, path)
+            write_csv(keep + rows, path)
             print(f"{f'{nx}x{ny}x{nz}':>14} {nt:5d} {cells / 1e6:8.3f}M {kind:>10} "
                   f"{chunk:6d} {comp:8.2f}s {t * 1e3:9.1f}ms {row['mct_per_s']:8.1f}",
                   flush=True)
@@ -265,6 +281,12 @@ def _style_axes(ax):
     ax.tick_params(colors=INK2, labelsize=8.5)
 
 
+# Tracer counts at or above this ran with the state outside the device's memory
+# (GPU: streamed from the host; CPU: chunked), so they are drawn faded (--tracers).
+MEMBOUND_NT = 1000
+MB_ALPHA = 0.35
+
+
 def _series(rows, kind, xkey):
     r = sorted((r for r in rows if r["kind"] == kind), key=lambda r: r[xkey])
     return {x[xkey]: x for x in r}
@@ -288,31 +310,56 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
             t = np.array([s[v]["step_s"] for v in x]) * 1e3
             chunked = np.array([s[v]["chunk"] < s[v]["nt"] for v in x])
             gpu_dev = dev == "GPU"
-            ax1.plot(x, t, color=COLOR[kind], marker=MARKER[kind], markersize=5,
-                     linewidth=1.8 if gpu_dev else 1.3, linestyle="-" if gpu_dev else "--",
-                     markerfacecolor=COLOR[kind] if gpu_dev else SURF,
-                     markeredgecolor=SURF if gpu_dev else COLOR[kind],
-                     markeredgewidth=1.0 if gpu_dev else 1.2)
-            if chunked.any():
-                ax1.plot(x[chunked], t[chunked], linestyle="none", marker="o",
+            # Memory-bound points (the state does not fit: streamed / chunked from host
+            # memory) are drawn faded and dotted so they don't read as the same regime.
+            mb = x >= MEMBOUND_NT if xkey == "nt" else np.zeros(len(x), bool)
+            line = dict(color=COLOR[kind], marker=MARKER[kind], markersize=5,
+                        linewidth=1.8 if gpu_dev else 1.3,
+                        markerfacecolor=COLOR[kind] if gpu_dev else SURF,
+                        markeredgecolor=SURF if gpu_dev else COLOR[kind],
+                        markeredgewidth=1.0 if gpu_dev else 1.2)
+            ax1.plot(x[~mb], t[~mb], linestyle="-" if gpu_dev else "--", **line)
+            if mb.any():
+                k0 = max(int(np.argmax(mb)) - 1, 0)          # link from the last normal point
+                ax1.plot(x[k0:], t[k0:], linestyle=":", alpha=MB_ALPHA,
+                         **{**line, "marker": None})
+                ax1.plot(x[mb], t[mb], linestyle="none", alpha=MB_ALPHA, **line)
+            ring = chunked & ~mb
+            if ring.any():
+                ax1.plot(x[ring], t[ring], linestyle="none", marker="o",
                          markersize=10, markerfacecolor="none",
                          markeredgecolor=COLOR[kind], markeredgewidth=0.8)
             if kind == "mint":
-                ends.append((x[-1], t[-1], dev))
+                ends.append((x[-1], t[-1], dev, bool(mb[-1])))
 
         # GPU speed-up where both platforms measured the same case
         sg, sc = _series(gpu, kind, xkey), _series(cpu, kind, xkey)
-        common = sorted(set(sg) & set(sc))
-        if common:
-            su = [sc[v]["step_s"] / sg[v]["step_s"] for v in common]
-            ax2.plot(common, su, color=COLOR[kind], marker=MARKER[kind], markersize=5,
-                     linewidth=1.8, markeredgecolor=SURF, label=LABEL[kind])
+        common = np.array(sorted(set(sg) & set(sc)))
+        if len(common):
+            su = np.array([sc[v]["step_s"] / sg[v]["step_s"] for v in common])
+            mb = common >= MEMBOUND_NT if xkey == "nt" else np.zeros(len(common), bool)
+            line = dict(color=COLOR[kind], marker=MARKER[kind], markersize=5, linewidth=1.8,
+                        markeredgecolor=SURF)
+            ax2.plot(common[~mb], su[~mb], label=LABEL[kind], **line)
+            if mb.any():
+                k0 = max(int(np.argmax(mb)) - 1, 0)
+                ax2.plot(common[k0:], su[k0:], linestyle=":", alpha=MB_ALPHA,
+                         **{**line, "marker": None})
+                ax2.plot(common[mb], su[mb], linestyle="none", alpha=MB_ALPHA, **line)
             ax2.annotate(f"{su[-1]:.0f}x", (common[-1], su[-1]), xytext=(6, 0),
-                         textcoords="offset points", va="center", fontsize=8, color=INK2)
+                         textcoords="offset points", va="center", fontsize=8, color=INK2,
+                         alpha=MB_ALPHA if mb[-1] else 1.0)
 
-    for xe, te, dev in ends:
+    if xkey == "nt" and any(r["nt"] >= MEMBOUND_NT for r in gpu + cpu):
+        for ax in (ax1, ax2):
+            ax.axvspan(MEMBOUND_NT / 1.45, MEMBOUND_NT * 1.45, color=INK2, alpha=0.07, lw=0)
+            ax.text(MEMBOUND_NT, 0.02, "memory-\nbound", transform=ax.get_xaxis_transform(),
+                    ha="center", va="bottom", fontsize=7, color=INK2)
+
+    for xe, te, dev, is_mb in ends:
         txt = f"{te / 1e3:.1f} s" if te >= 1e3 else f"{te:.0f} ms"
-        ax1.annotate(f"{dev} {txt}", (xe, te), xytext=(6, 0), textcoords="offset points",
+        how = (" (streamed)" if dev == "GPU" else " (chunked)") if is_mb else ""
+        ax1.annotate(f"{dev} {txt}{how}", (xe, te), xytext=(6, 0), textcoords="offset points",
                      va="center", fontsize=8, color=INK2)
 
     for ax in (ax1, ax2):
@@ -350,8 +397,17 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
              "stop at the 12 GB card's limit (250x250 at 52 tracers; 384 tracers at "
              "150x150x35); CPU cases slower than 10 s per step were not run.", fontsize=7,
              color=INK2)
-    fig.tight_layout(rect=(0, 0.055, 1, 0.95))
-    fig.savefig(path, facecolor=SURF)
+    bottom = 0.055
+    if xkey == "nt" and any(r["nt"] >= 1000 for r in gpu + cpu):
+        # The 1000-tracer point was added later with --tracers (bench_scaling docstring).
+        fig.text(0.01, -0.016, "Faded, grey band: memory-bound. At 1000 tracers the float64 "
+                 "state (6.3 GB) does not fit on the 12 GB card beside the working memory, so "
+                 "the GPU streams it from host memory", fontsize=7, color=INK2)
+        fig.text(0.01, -0.036, "in 63-125-tracer chunks, transfers included (they dominate), "
+                 "and the CPU runs 250-tracer chunks to stay within RAM. Best of 3 (GPU) / 2 "
+                 "(CPU) timed steps.", fontsize=7, color=INK2)
+    fig.tight_layout(rect=(0, bottom, 1, 0.95))
+    fig.savefig(path, facecolor=SURF, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
     print(f"wrote {path}")
 
@@ -387,10 +443,36 @@ def main():
     ap.add_argument("--max-tracers", type=int, default=None,
                     help="largest tracer count in the tracer sweep (default: 384 on GPU, "
                          "beyond which a 12 GB card is left chunking, none on CPU)")
+    ap.add_argument("--tracers", type=int, nargs="+", default=None,
+                    help="run only these tracer counts on the fixed grid and merge them "
+                         "into the existing scaling_tracers CSV (other rows kept)")
+    ap.add_argument("--cpu-chunk", type=int, default=None,
+                    help="on the CPU, run the tracers in chunks of this size (host memory); "
+                         "recorded in the CSV's chunk column")
+    ap.add_argument("--gpu-stream", action="store_true",
+                    help="keep the state on the host and stream tracer chunks through the "
+                         "GPU, transfers included in the step time (for states that do not "
+                         "fit on the card)")
     ap.add_argument("--plot-only", action="store_true")
     ap.add_argument("--only", choices=("grid", "tracers"))
     args = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
+    global CPU_CHUNK, STREAM
+    CPU_CHUNK = args.cpu_chunk
+    STREAM = args.gpu_stream
+
+    if args.tracers and not args.plot_only:
+        dev = jax.devices()[0]
+        platform = "gpu" if dev.platform in ("gpu", "cuda", "rocm") else dev.platform
+        device = cpu_name() if platform == "cpu" else getattr(dev, "device_kind", str(dev))
+        path = os.path.join(OUT, f"scaling_tracers_{platform}.csv")
+        keep = [r for r in read_csv(path) if r["nt"] not in args.tracers]
+        print(f"platform {platform}: {device}   jax {jax.__version__}; keeping {len(keep)} rows")
+        bench([(*FIXED_GRID, nt) for nt in sorted(args.tracers)], args.repeat,
+              max(1, args.warmup), "tracer points, grid {}x{}x{}".format(*FIXED_GRID),
+              platform, device, float("inf"), path, keep=keep)
+        plot_all()
+        return
 
     if not args.plot_only:
         dev = jax.devices()[0]

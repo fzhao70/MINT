@@ -5,7 +5,9 @@ configurations:
 
 * ``default``       -- float64 state, float32 sweeps and solve (library default)
 * ``all float64``   -- ``dtype=jnp.float64``: float64 sweeps and solve too
-* ``float32 state`` -- the state itself in float32 (not recommended; contrast)
+
+(A ``float32 state`` configuration used to be here as a contrast; ``mint`` now
+refuses a float32 state, see the README's Precision section.)
 
 and two problems:
 
@@ -77,7 +79,6 @@ OPEN_TRACERS = ("inflow background", "point source")
 CONFIGS = {
     "default": dict(state=jnp.float64, dtype=None),
     "all float64": dict(state=jnp.float64, dtype=jnp.float64),
-    "float32 state": dict(state=jnp.float32, dtype=None),
 }
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")

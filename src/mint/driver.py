@@ -267,12 +267,13 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         :func:`boundary_from_field` to lift them out of a whole-domain array,
         or build a :class:`BoundaryValues` directly and leave any face ``None``
         to keep what is in ``q`` there.
-    state_dtype : dtype or None
-        Precision of the tracer state, and so of the returned ``q``. Defaults
-        to **float64**, which with the default float32 sweeps and solve
-        (``dtype=None``) is the library's fast *and* conservative
-        configuration. ``None`` keeps whatever dtype ``q`` arrives in; a
-        float32 state is supported but drifts (the README's Precision section).
+    state_dtype : dtype
+        Precision of the tracer state, and so of the returned ``q``. **Must be
+        float64**; anything else raises. A float32 ``q`` is accepted and
+        promoted. The sweeps and the solve still run in float32 by default
+        (``dtype``), so this is the mixed-precision floor, not all-float64: a
+        float32 *state* breaks the mass corrections (``ALPHA``, the diffusion
+        rescale) for ~12% speed (the README's Precision section).
 
     Returns
     -------
@@ -284,7 +285,8 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         raise ValueError(
             f"boundary.top holds {jnp.shape(boundary.top)[2]} layers but topk={topk}"
         )
-    q = jnp.asarray(q) if state_dtype is None else jnp.asarray(q, state_dtype)
+    _require_float64_state(state_dtype)
+    q = jnp.asarray(q, jnp.float64)
     if q.ndim != 4:
         raise ValueError(f"q must be (nx, ny, nz, ntracer), got shape {q.shape}")
     if q.shape[:3] != grid.shape:
@@ -357,6 +359,18 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         n_negative_diffusion=n_neg_dif,
         min_after=min_after,
     )
+
+
+def _require_float64_state(state_dtype):
+    """The precision floor: the tracer state is float64, always (README,
+    "Precision"). Only the sweeps and the solve may drop to float32."""
+    if state_dtype is None or jnp.dtype(state_dtype) != jnp.dtype(jnp.float64):
+        raise ValueError(
+            f"state_dtype={state_dtype!r}: the tracer state must be float64. A float32 "
+            "state breaks the exact mass corrections (ALPHA, the diffusion rescale) and "
+            "drifts systematically, for ~12% speed. The sweeps and the solve already run in "
+            "float32 by default (dtype=None); see the README's Precision section."
+        )
 
 
 def _boundary_values(q, grid, topk):

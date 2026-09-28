@@ -183,7 +183,16 @@ def test_mint_state_defaults_to_float64():
     assert out.dtype == jnp.float64
 
 
-def test_mint_state_dtype_none_keeps_the_input_dtype():
+def test_mint_rejects_a_non_float64_state():
+    """The precision floor (README, "Precision"): the state is float64 always.
+    A float32 q is promoted, but asking for a float32 or pass-through state raises."""
     grid, met, q, topk = _tiny()
-    out, _ = mint.mint(q, met, grid, DT, topk=topk, state_dtype=None)
-    assert out.dtype == jnp.float32
+    out, _ = mint.mint(q, met, grid, DT, topk=topk)
+    assert out.dtype == jnp.float64
+    for bad in (None, jnp.float32, np.float32):
+        with pytest.raises(ValueError, match="must be float64"):
+            mint.mint(q, met, grid, DT, topk=topk, state_dtype=bad)
+    out3, _ = mint.advect3d(q, met.advection, grid, DT, topk=topk)
+    assert out3.dtype == jnp.float64
+
+

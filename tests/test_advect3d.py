@@ -258,8 +258,9 @@ def test_topk_holds_the_upper_layers_out_of_horizontal_transport():
 
     q_new, _ = advect3d(q, met, grid, DT, topk=topk)
     qn = np.asarray(q_new)
-    # layers above topk are untouched (no vertical wind to move them either)
-    np.testing.assert_allclose(qn[:, :, :topk], q[:, :, :topk], rtol=0, atol=0)
+    # layers above topk are untouched (no vertical wind to move them either),
+    # up to the float32 sweep's round-off on the float64 state
+    np.testing.assert_allclose(qn[:, :, :topk], q[:, :, :topk], rtol=1e-7, atol=0)
     # the first horizontally-advected layer did change
     assert not np.allclose(qn[1:-1, 1:-1, topk], q[1:-1, 1:-1, topk])
 

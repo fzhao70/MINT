@@ -232,7 +232,9 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     Parameters
     ----------
     q : array ``(nx, ny, nz, nt)``
-        Mixing ratio, volume/volume, ``q[..., 0, :]`` the model top.
+        Mixing ratio, volume/volume, ``q[..., 0, :]`` the model top. Always
+        promoted to a **float64** state (the precision floor; a float32 state
+        is not supported), and returned as float64.
     met : :class:`~mint.grid.AdvectionMet`
     grid : :class:`chem_grid.Grid`
     dt : scalar
@@ -293,7 +295,9 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     """
     check_grid(grid, topk)
     nx, ny, nz = grid.shape
-    q = jnp.asarray(q)
+    # The precision floor: the state is always float64 (README, "Precision").
+    # A float32 q is promoted; only the sweeps drop to `dtype`.
+    q = jnp.asarray(q, jnp.float64)
     if q.ndim != 4:
         raise ValueError(f"q must be (nx, ny, nz, ntracer), got shape {q.shape}")
     if q.shape[:3] != grid.shape:
@@ -301,9 +305,8 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     nt = q.shape[3]
     _check_met(met, grid)
 
-    # The sweeps run in `work`; the state, the mass sums and the ALPHA rescale
-    # stay in q's own dtype. float32 by default, which with a float64 state is
-    # REAM's arrangement and the configuration the README's Precision section recommends.
+    # The sweeps run in `work` (float32 by default); the state and the ALPHA
+    # rescale stay float64. That is REAM's arrangement and the precision floor.
     work = jnp.float32 if dtype is None else jnp.dtype(dtype)
     split = jnp.dtype(work) != jnp.dtype(q.dtype)
     accum = jnp.float64 if accum_dtype is None else accum_dtype

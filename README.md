@@ -36,6 +36,18 @@ REAM grid, given REAM's meteorology, and runs every tracer in one GPU kernel
 instead of looping over them. Chemistry lives in a separate solver, and the
 coupler between the two is a separate project.
 
+> [!IMPORTANT]
+> **The tracer state is always float64; there is no all-float32 mode.**
+> `mint` and `advect3d` keep the state in float64 (and `vertical_diffusion`
+> does its bookkeeping in float64); only the sweeps and the tridiagonal solve
+> run in float32 (the default `dtype`).
+> A float32 `q` is accepted and promoted, and `state_dtype` other than float64
+> raises. The reason: mass is conserved by exact corrections (`ALPHA`, the
+> per-column diffusion rescale) that only work in a float64 state. A float32
+> state drifts about 1e7 times faster (-1.9e-5 against -1.9e-12 per model
+> year) to save about 12% of the run time. See
+> [Precision](#-precision-hand-it-a-float64-state).
+
 ```python
 import numpy as np, mint
 
@@ -132,12 +144,11 @@ C-ordered with the tracer axis last.
 |---|---|---|---|
 | `q` | `(nx, ny, nz, nt)` | **float64** | volume mixing ratio, v/v |
 
-`mint` promotes `q` to float64 on entry (`state_dtype=jnp.float64`, the
-default). This is a requirement, not a style preference: a float32 state
-drifts, and the mass rescale cannot repair it. The operators drop to float32
-internally on their own (see [Precision](#-precision-hand-it-a-float64-state)).
-Pass `state_dtype=None` to keep whatever dtype `q` arrives in. The lower-level
-`advect3d` and `vertical_diffusion` always keep the dtype they are given.
+`mint` and `advect3d` promote `q` to float64 on entry, and
+`vertical_diffusion` does its bookkeeping in float64. This is enforced, not a
+default: `state_dtype` other than float64 raises. A float32 state drifts, and
+the mass rescale cannot repair it. The operators drop to float32 internally on
+their own (see [Precision](#-precision-hand-it-a-float64-state)).
 
 ### `Grid` and the transport settings
 
@@ -443,8 +454,8 @@ model's behaviour, not a bug in the setup.
 
 ## 🎯 Precision: hand it a float64 state
 
-**The tracer state must be float64; the sweeps and the solve run in float32 by
-default.** That split is the only configuration that is both fast and
+**The tracer state must be float64, and the library enforces it; the sweeps
+and the solve run in float32 by default.** That split is the only configuration that is both fast and
 conservative, and it is REAM's own arrangement (`Q` is `dvec4`, `ADVECT1D`
 copies into `fvec1`).
 
@@ -485,7 +496,9 @@ performs:
 | | all float64 | 193 ms | +4.5e-12 |
 
 So the split costs ~12% over an unsafe all-float32 run and is **2.2x faster
-than all-float64**, with conservation indistinguishable from float64. Passing
+than all-float64**, with conservation indistinguishable from float64. That is
+why it is the floor: the float32-state rows above were measured before the
+library stopped accepting one, and are kept to show why. Passing
 `dtype=jnp.float64` to either operator restores REAM's arithmetic.
 
 These single-column tests could not see two leaks that only a full 3-D domain
@@ -669,8 +682,9 @@ sinking tracer lost in 10 days with a biased `w`, and none with
 `adjust_winds`.
 
 `benchmarks/mass_conservation.py` runs these problems for a full model year of
-5-minute steps (105,120 steps) in all three precision configurations,
-including a float32 state. It also runs an open-domain budget-closure test
+5-minute steps (105,120 steps) in both precision configurations (float64
+state with float32 or float64 operators; a float32 state is no longer
+accepted). It also runs an open-domain budget-closure test
 with lateral inflow and a point source. Those year-long results are not in
 this version of the README yet. If the 2-day drift above continued linearly,
 it would stay below 1e-12 per year; that is an estimate, not a measurement.
