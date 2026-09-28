@@ -90,6 +90,7 @@ ground disappears; see [Mass-consistent winds](#-mass-consistent-winds).
   - [Idealised physics tests](#3-idealised-physics-tests)
   - [Mass conservation](#4-mass-conservation)
   - [Runtime scaling](#5-runtime-scaling)
+  - [Real meteorology](#6-real-meteorology)
 - [Multiple GPUs](#-multiple-gpus)
 - [Known limitations](#-known-limitations)
 - [Reproducibility, and a genuine discontinuity](#-reproducibility-and-a-genuine-discontinuity)
@@ -339,8 +340,12 @@ divergent winds and pressure tendencies: `tpsz` matches `dp + dt*dpdt` to
 1e-13 relative, the surface residual is below 1e-15, and consistent winds pass
 through unchanged. Differences from the C: float64 throughout (REAM's `ADJUV`
 is `float`), `DSIG` taken per column as `dp/sum(dp)` (REAM's `DSIG` whenever
-`dp = DSIG*PSB`), and no Courant-driven step halving. Check
-`|wb|*dt/(dp/psb)` yourself if your winds are strong.
+`dp = DSIG*PSB`), no Courant-driven step halving, and area-weighted face
+fluxes by default, so the winds match the tracer kernel where the map factor
+varies ([Deviations](#-deviations-from-ream), item 6; `area_weighted=False` for
+REAM's own form). Check `|wb|*dt/(dp/psb)` yourself if your winds are strong:
+on the China 36 km met it reaches ~1.5 at `dt = 300` s, so pass `nsub` to keep
+it below REAM's `COURAN = 0.5`.
 
 ---
 
@@ -564,10 +569,11 @@ prove that either reads REAM correctly. Idealised cases do:
 
 - **Solid-body rotation** (`examples/01_solid_body_rotation.py`): a cone and
   a slotted cylinder rotate around the domain centre for 640 steps, exactly
-  one revolution, at Courant 0.393. Mass drift is -3.3e-6, with **zero
-  overshoot and zero negatives**. The cylinder's slot is still open after a
-  full revolution, and the cone's peak is retained exactly while its flanks
-  spread 6% and its footprint grows 31%. The normalised L1 error is 0.185.
+  one revolution, at Courant 0.393. The mass drift, net of the reported
+  boundary flux, is -4.5e-9, with **zero overshoot and zero negatives**. The
+  cylinder's slot is still open after a full revolution, and the cone's peak
+  is retained exactly while its flanks spread 6% and its footprint grows 31%.
+  The normalised L1 error is 0.177 (L2 0.246).
 
   ![Solid-body rotation](examples/output/rotation_montage.png)
 
@@ -587,7 +593,13 @@ prove that either reads REAM correctly. Idealised cases do:
   wind signs, which pins `W = -WB` (positive `WB` is upward). Horizontal
   displacement matches `u*dt/dx` to within 10% over ten steps.
 
-`pytest tests -q` runs **1325 tests**, all passing on CPU with JAX 0.11.2.
+The rotation and plume numbers were last measured on 2026-09-27, just before
+the fixes in [Deviations](#-deviations-from-ream) items 6-7 became the default.
+Both examples use a constant map factor, so item 6 does not change them. Item 7
+(one `g` in `ALPHA`'s balance) can shift them slightly wherever tracer crosses
+the domain edge; they have not been rerun since.
+
+`pytest tests -q` runs **1328 tests**, all passing on CPU with JAX 0.11.2.
 
 #### A steady-state jitter worth knowing about
 
@@ -743,6 +755,76 @@ Levers not yet pulled, in order of expected value:
   are short-lived, and cutting 500 to 150 is a 3.3x speed-up that no GPU
   tuning provides.
 
+### 6. Real meteorology
+
+The idealised tests all use a constant map factor and winds built to be
+consistent. This one uses real WRF met: REAM's China 36 km Lambert domain
+(169×113×35, `XMSF` 0.991-1.065), with the day `wrfout_d01_2018-03-01` looped
+for 7 days at `dt = 300` s. The winds go through `adjust_winds`, `dp` is
+interpolated in time between the 30-min records, and `nsub` keeps every Courant
+number below REAM's 0.5 (2-3 sub-steps). Transport only: no chemistry,
+deposition or convection. There are three passive tracers:
+
+- **uniform**: 1 everywhere, with a boundary of 1 and no source. The exact
+  answer is 1 forever.
+- **CO** and **NOx**: zero initial and boundary values, with a constant
+  March-mean anthropogenic source from MEIC/REAS (`MEIC_2017_REAS_03.h5`).
+  CO goes into the surface layer, and NOx 50/50 into the lowest two layers.
+
+Each case ran alone on one RTX 4070 Ti, in 4 min with Kz diffusion and 2.5 min
+without. The driver is `runs/mint_real_wrf_meic.py` in the JaxREAM project; it
+is not shipped here because it needs the WRF and MEIC files.
+
+| day 7 | Kz diffusion on | Kz diffusion off |
+|---|---|---|
+| uniform tracer: mass / air mass - 1 | -2.1e-3 | **-4.8e-7** |
+| uniform tracer: range | 0.714 - 1.112 | **0.999996 - 1.0000001** |
+| CO in the domain / CO emitted | 0.528 | 0.606 |
+| NaN, negatives floored | 0, 0 | 0, 0 |
+
+With diffusion off, advection keeps the uniform tracer at 1 to 4e-6 for a week
+on real, divergent met. Before Deviations items 6-7 were fixed, the same run
+lost 2% of it. With diffusion on, the spread and the -0.2% come from REAM's
+Kz diffusion, which mixes number concentration rather than mixing ratio
+([Known limitations](#-known-limitations)). It lowers the tracer near the
+ground and raises it aloft (bottom figure). The operator conserves each
+column's mass, so the -0.2% has to leave through the held top and lateral
+cells, which are reset to 1 every step. CO
+stays below its emitted total from the first step (outflow through the
+boundaries), and is still rising slowly after a week.
+
+![Time series](benchmarks/output/real_met/real_met_timeseries.png)
+
+*Interior CO mass as a fraction of the cumulative emission (top left) and in
+molecules (top right); uniform-tracer mass relative to air mass (bottom left)
+and its maximum (solid) and minimum (dashed) (bottom right). Orange: Kz
+diffusion on. Black: off.*
+
+![Surface CO](benchmarks/output/real_met/real_met_surface_co.png)
+
+*Surface CO on days 1, 3, 5 and 7 at 00 UTC. Each row has its own colour
+scale.*
+
+![Surface NOx](benchmarks/output/real_met/real_met_surface_nox.png)
+
+*Surface NOx (passive, no chemistry), same layout.*
+
+![CO cross-sections](benchmarks/output/real_met/real_met_co_xz.png)
+
+*CO averaged over the south-north axis, as west-east cross-sections of the
+lowest 25 layers (k = 34 is the surface).*
+
+![Uniform tracer maps](benchmarks/output/real_met/real_met_uniform_maps.png)
+
+*Uniform tracer, q - 1, on day 7 at the surface and at about 1 km. Each panel
+has its own colour scale: about ±0.3 with diffusion on, about ±3e-6 with it
+off.*
+
+![Uniform tracer cross-section](benchmarks/output/real_met/real_met_uniform_xz.png)
+
+*Uniform tracer, q - 1, averaged over the south-north axis, on day 7. The top
+six layers are held at the boundary value.*
+
 ---
 
 ## 🔀 Multiple GPUs
@@ -858,10 +940,9 @@ really is discontinuous.
 ## 🔬 Deviations from REAM
 
 Everything else is a faithful transcription, down to reproducing REAM's own
-inconsistencies: `g = 9.81` in `ADVECT1D`'s flux conversion against `9.8` in
-`P2M`, the placeholder `12`s in the `FFMWL` molecular-weight table, the dead
+inconsistencies: the placeholder `12`s in the `FFMWL` molecular-weight table, the dead
 double assignment in `VADVCT`'s outflow branch, and the `KB1 = 2` clamp. These
-five are departures, each deliberate:
+seven are departures, each deliberate:
 
 1. **`ALPHA` is guarded against an empty line.** REAM divides
    unconditionally, so a line whose tracer mass is exactly zero gives `0/0`.
@@ -909,6 +990,39 @@ five are departures, each deliberate:
    1e-19 in float64. The two end fluxes are now set to zero wherever that
    face's wind is exactly zero. This touches only what `ALPHA` and the flux
    diagnostics read; the Walcek cell update is unchanged.
+6. **The pressure pre-update and `adjust_winds` are area-weighted, like the
+   tracer kernel** (`area_weighted=True`, the default in `pressure_pre_update`,
+   `advect3d`, `mint` and `adjust_winds`). REAM's Walcek kernel moves tracer
+   with the flux `u*dt*DP_donor*DX0_donor`, divided by the receiving cell's
+   area `DX0**2` (`DX0 = DX/XMSF`). But its `TPSX`/`TPSY` update
+   (`advection.cpp:474-540`), and `ADJUV`/`ADJW` too, change `DP` by
+   `u*dt*DP_donor/DX0_donor` with no area weighting. The two agree only where
+   `XMSF` is the same in both cells. Elsewhere they differ by
+   `(DX0_donor/DX0_i)**2 ~ 1 + 2*dln(XMSF)`, so the tracer is moved with a
+   slightly different air flux from the one that updates the air. A uniform
+   field then drifts, and `ALPHA` rescales each line to the wrong total. None
+   of the idealised tests could see it, because they all use a constant
+   `XMSF`. On real WRF met on REAM's China 36 km Lambert grid (`XMSF`
+   0.991-1.065), a well-mixed tracer lost **~2% of its mass in a week** with
+   REAM's form. One 100 s step on that grid:
+
+   | | mean `q - 1`, uniform field | `ALPHA` max |
+   |---|---|---|
+   | REAM's form (`area_weighted=False`) | -1.3e-5 | 1.00003 |
+   | area-weighted (default) | ~1e-8 | 1.000001 |
+
+   `area_weighted=False` reproduces REAM exactly; the reference tests against
+   the C use it. Use the same setting in `adjust_winds` and `mint`, or the winds
+   are consistent with the wrong pressure update.
+7. **The horizontal flux conversion uses the same `g` as `P2M`**
+   (`g_flux`, default `g_p2m`). REAM converts `ADVECT1D`'s fluxes with
+   `*100/9.81` (`advection.cpp:140`) but builds the line masses with
+   `P2M = DX**2*100/9.8`. `ALPHA` balances one against the other, so every line
+   with net flow through its ends is rescaled by ~0.1% of that end flux. It is
+   small next to item 6, but it is why a uniform field was still off by ~4e-6
+   per step with a constant map factor. With both fixed, a uniform field under
+   divergent, adjusted winds stays at 1 to **1e-15** and `ALPHA` is exactly 1.
+   `g_flux=9.81` (with `area_weighted=False`) reproduces REAM.
 
 One more thing worth knowing rather than fixing: `ADVECT`'s `EM` diagnostic is
 dead in REAM, because `EMX`/`EMY`/`EMZ` are function-local and never read. It
@@ -971,7 +1085,7 @@ integration checks.
 ```
 MINT/
   src/mint/      the library
-  tests/                   1325 tests; pytest tests -q
+  tests/                   1328 tests; pytest tests -q
   reference/               C++ harnesses, case corpora, numpy oracles
   benchmarks/              bench_scaling.py, mass_conservation.py,
                            bench_advect3d.py, precision_drift_decomposition.py

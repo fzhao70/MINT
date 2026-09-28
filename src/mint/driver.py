@@ -221,7 +221,7 @@ class TransportDiagnostics(NamedTuple):
 def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
          dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
          restore_boundaries=True, boundary=None, state_dtype=jnp.float64,
-         g_p2m=P2M_GRAVITY):
+         g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None):
     """One transport step for every tracer, REAM's ``MINT``.
 
     Parameters
@@ -242,8 +242,11 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
     nsub : int
         Sub-steps per call. REAM starts at 1 and subdivides adaptively on a
         negative; see the module docstring for why that is fixed here.
-    mw_ratio, ifhadv, dtype, fluxes, accum_dtype, g_p2m
-        Passed to :func:`~mint.advection.advect3d`.
+    mw_ratio, ifhadv, dtype, fluxes, accum_dtype, g_p2m, area_weighted, g_flux
+        Passed to :func:`~mint.advection.advect3d`. The defaults keep a uniform
+        field uniform; ``area_weighted=False, g_flux=9.81`` reproduces REAM's
+        two inconsistencies (README, Deviations items 6-7). Build the winds with
+        :func:`adjust_winds` using the same ``area_weighted``.
     idifu : bool
         C ``IDIFU``: run the Kz diffusion. REAM ships with it on
         (``ream.cpp:970``).
@@ -319,6 +322,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         q, adv = advect3d(
             q, met.advection, grid, dt_sub, topk=topk, mw_ratio=mw_ratio, ifhadv=ifhadv,
             accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype, g_p2m=g_p2m,
+            area_weighted=area_weighted, g_flux=g_flux,
         )
         adv_diags.append(adv)
 

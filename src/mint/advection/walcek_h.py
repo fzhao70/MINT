@@ -35,7 +35,7 @@ from .face_value import clamp, extremum_flags, face_value, mass_change, upwind_b
 __all__ = ["advect1d"]
 
 
-def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True):
+def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
     """One horizontal Walcek sweep.
 
     Parameters
@@ -54,6 +54,11 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True):
         Upwind-cell pressure (C ``XPSx``).
     dt : scalar
         Sweep timestep.
+    g : float
+        Gravity in the flux's ``*100/g`` mass conversion. REAM hardcodes
+        **9.81** (``advection.cpp:140``) while ``P2M`` uses 9.8, so ``ALPHA``
+        balances a line mass and its end fluxes in units 0.1% apart;
+        :func:`~mint.advect3d` passes its ``g_p2m`` by default to remove that.
     return_flux : bool
         When false, return only the two boundary fluxes instead of the whole
         face-flux array. ``ALPHA`` needs nothing else, and both are available
@@ -178,7 +183,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True):
         )
         ax = flux_left_up - flux_right
         bx = mass_change(qn_conv, ps1[i], q_c, ps0[i]) * dx2[i]
-        em_out = em + jnp.where(converging, (bx - ax) * 100.0 / 9.81, jnp.zeros_like(bx))
+        em_out = em + jnp.where(converging, (bx - ax) * 100.0 / g, jnp.zeros_like(bx))
 
         # advection.cpp:119-129 -- negative flow through the left face.
         x1 = dt * jnp.abs(u_i) / dx0[i]
@@ -208,7 +213,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True):
     qn = jnp.where(mask_fwd, qn_fwd, qn_bwd)
     q_new = q.at[first : last + 1].set(qn)
 
-    scale = 100.0 / 9.81
+    scale = 100.0 / g  # REAM hardcodes 9.81 here (advection.cpp:140) against 9.8 in P2M
     if not return_flux:
         # Face u[1]: the forward seed when that face is positive, else the
         # backward sweep's last carry (it finishes at i = 1, which writes

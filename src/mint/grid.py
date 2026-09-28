@@ -22,8 +22,9 @@ __all__ = ["P2M_GRAVITY", "AdvectionMet", "Grid", "check_grid", "p2m"]
 
 #: Gravity in REAM's pressure-to-mass factor ``P2M = DX**2*100/g``. REAM uses
 #: **9.8** here (``advection.cpp:459``) while ``ADVECT1D``'s own flux conversion
-#: uses **9.81** (``advection.cpp:140``). The inconsistency is real and both
-#: values are reproduced; see the README section 1.5 item 5.
+#: uses **9.81** (``advection.cpp:140``). ``advect3d`` now uses this value for
+#: both by default (``g_flux``), since the mismatch mis-scales ``ALPHA``; pass
+#: ``g_flux=9.81`` for REAM's pair. README, Deviations item 7.
 P2M_GRAVITY = 9.8
 
 

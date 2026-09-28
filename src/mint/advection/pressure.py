@@ -25,6 +25,21 @@ Three things to preserve:
    are reproduced so that any future code that does read them sees what REAM
    sees.
 3. **The upwind test is strict** (``> 0``), unlike ``ADVECT1D``'s ``>= 0``.
+
+**Map-factor weighting: corrected by default (a deliberate deviation).** REAM
+updates ``DP`` with ``u*DP_donor/DXX_donor`` per face and no cell-area
+weighting (``advection.cpp:483-499``), but its own Walcek kernel moves tracer
+with the area-weighted flux ``u*dt*DP_donor*DX0_donor`` divided by the receiving
+cell's area ``DX0**2`` (``DX0 = DX/XMSF``). The two agree only where ``XMSF`` is
+the same in both cells; elsewhere they differ by ``(DX0_donor/DX0_i)**2 ~ 1 +
+2*dln(XMSF)``, so a uniform tracer does not stay uniform and ``ALPHA`` rescales
+each line to the wrong total. On the China 36 km Lambert grid (``XMSF``
+0.991-1.065) that is a -1.3e-5 bias per 100 s sub-step and a ~2% loss of a
+well-mixed tracer in a week. With ``area_weighted=True`` (the default) this
+update uses the kernel's own flux, ``TPSX_i = DP_i - dt*(G_out - G_in)/DX0_i**2``
+with ``G = u*DP_donor*DX0_donor``, and a uniform field is kept to round-off.
+``area_weighted=False`` reproduces REAM exactly. Both are identical for a
+constant ``XMSF``.
 """
 
 from __future__ import annotations
@@ -34,7 +49,7 @@ import jax.numpy as jnp
 __all__ = ["pressure_pre_update"]
 
 
-def pressure_pre_update(met, grid, dt):
+def pressure_pre_update(met, grid, dt, *, area_weighted=True):
     """Return ``(tpsx, tpsy, tpsz)``, each ``(nx, ny, nz)``.
 
     Parameters
@@ -42,6 +57,9 @@ def pressure_pre_update(met, grid, dt):
     met : :class:`~mint.grid.AdvectionMet`
     grid : :class:`chem_grid.Grid`
     dt : scalar
+    area_weighted : bool
+        ``True`` (default): the map-factor-consistent update matching the
+        Walcek kernel (module docstring). ``False``: REAM's own ``TPSX``/``TPSY``.
     """
     nx, ny, nz = grid.shape
     dp = jnp.asarray(met.dp)
@@ -51,21 +69,27 @@ def pressure_pre_update(met, grid, dt):
     # DXX(I) = DX/XMSF(I,J) and DYY(J) = DX/XMSF(I,J) are the same field; only
     # the axis they vary along differs at the call site.
     dxy = (grid.dx / xmsf)[:, :, None]  # (nx, ny, 1)
+    # Donor weight on DP, and the receiving cell's divisor. REAM: DP/DXX, no
+    # divisor. Area-weighted (the kernel's own flux): DP*DX0, divided by DX0**2.
+    # REAM's branch keeps its exact division (not a reciprocal multiply) so it
+    # stays bit-identical to advection.cpp; dividing by ones is exact.
+    don = (lambda d, x: d * x) if area_weighted else (lambda d, x: d / x)
+    area = dxy * dxy if area_weighted else jnp.ones_like(dxy)
 
     # --- x: TPSX over interior x, interior y, all layers (advection.cpp:474)
-    dpds_r = jnp.where(ub[2:nx, :, :] > 0, dp[1:-1] / dxy[1:-1], dp[2:nx] / dxy[2:nx])
-    dpds_l = jnp.where(ub[1:-2, :, :] > 0, dp[0:-2] / dxy[0:-2], dp[1:-1] / dxy[1:-1])
-    tpsx_in = dp[1:-1] - dt * (ub[2:nx] * dpds_r - ub[1:-2] * dpds_l)
+    dpds_r = jnp.where(ub[2:nx, :, :] > 0, don(dp[1:-1], dxy[1:-1]), don(dp[2:nx], dxy[2:nx]))
+    dpds_l = jnp.where(ub[1:-2, :, :] > 0, don(dp[0:-2], dxy[0:-2]), don(dp[1:-1], dxy[1:-1]))
+    tpsx_in = dp[1:-1] - dt * (ub[2:nx] * dpds_r - ub[1:-2] * dpds_l) / area[1:-1]
     tpsx = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsx_in[:, 1:-1, :])
 
     # --- y: base is TPSX, fluxes from DP (advection.cpp:502)
     dpds_r = jnp.where(
-        vb[:, 2:ny, :] > 0, dp[:, 1:-1] / dxy[:, 1:-1], dp[:, 2:ny] / dxy[:, 2:ny]
+        vb[:, 2:ny, :] > 0, don(dp[:, 1:-1], dxy[:, 1:-1]), don(dp[:, 2:ny], dxy[:, 2:ny])
     )
     dpds_l = jnp.where(
-        vb[:, 1:-2, :] > 0, dp[:, 0:-2] / dxy[:, 0:-2], dp[:, 1:-1] / dxy[:, 1:-1]
+        vb[:, 1:-2, :] > 0, don(dp[:, 0:-2], dxy[:, 0:-2]), don(dp[:, 1:-1], dxy[:, 1:-1])
     )
-    tpsy_in = tpsx[:, 1:-1] - dt * (vb[:, 2:ny] * dpds_r - vb[:, 1:-2] * dpds_l)
+    tpsy_in = tpsx[:, 1:-1] - dt * (vb[:, 2:ny] * dpds_r - vb[:, 1:-2] * dpds_l) / area[:, 1:-1]
     tpsy = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsy_in[1:-1, :, :])
 
     # --- z: W = -WB with a zero face below the bottom layer, and the flux is

@@ -57,6 +57,11 @@ def _fixture(seed, nx=9, ny=8, nz=7, topk=1, background=0.5):
     return grid, met, q, topk
 
 
+# The oracle transcribes REAM's C, including its two map-factor/gravity
+# inconsistencies that advect3d corrects by default (README, Deviations 6-7).
+REAM_EXACT = dict(area_weighted=False, g_flux=9.81)
+
+
 def _run_oracle(grid, met, q, mw, topk, ifhadv=True):
     from seq_advect3d import advect_seq
 
@@ -78,6 +83,7 @@ def test_matches_oracle(seed, topk):
     q_jax, diag = advect3d(
         q, met, grid, np.float32(DT), topk=topk,
         mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
+        **REAM_EXACT,
     )
     q_ref, ref = _run_oracle(grid, met, q, mw, topk)
 
@@ -116,6 +122,7 @@ def test_matches_oracle_flux_diagnostics(seed):
     _, diag = advect3d(
         q, met, grid, np.float32(DT), topk=topk,
         mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
+        **REAM_EXACT,
     )
     _, ref = _run_oracle(grid, met, q, mw, topk)
 
@@ -138,7 +145,7 @@ def test_ifhadv_false_matches_oracle():
     mw = 1.0
     q_jax, _ = advect3d(
         q, met, grid, np.float32(DT), topk=topk, mw_ratio=np.array([mw], np.float32),
-        accum_dtype=jnp.float32, ifhadv=False,
+        accum_dtype=jnp.float32, ifhadv=False, **REAM_EXACT,
     )
     q_ref, _ = _run_oracle(grid, met, q, mw, topk, ifhadv=False)
     np.testing.assert_allclose(

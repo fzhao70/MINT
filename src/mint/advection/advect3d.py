@@ -149,7 +149,7 @@ def _boundary_fluxes(flux, n, mw, vertical=False):
 
 
 def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
-                      want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None):
+                      want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, g_flux=9.81):
     """One horizontal direction: kernel, flux scaling, then ``ALPHA``.
 
     Every array has the swept axis leading; the met arrays carry a singleton
@@ -167,7 +167,7 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
-    qn, em, flux = advect1d(q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux)
+    qn, em, flux = advect1d(q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux)
 
     # advection.cpp:576,585 -- air-mass flux to tracer-mass flux. Applied
     # BEFORE ALPHA consumes the two boundary fluxes.
@@ -226,7 +226,7 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
 
 
 def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=None,
-             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY):
+             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None):
     """One 3-D advection step for every tracer at once.
 
     Parameters
@@ -273,6 +273,18 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     g_p2m : float
         Gravity in ``P2M = dx**2*100/g``; REAM's 9.8 by default
         (:data:`~mint.grid.P2M_GRAVITY`).
+    area_weighted : bool
+        Map-factor weighting of the pressure pre-update. ``True`` (default)
+        matches the Walcek kernel's area-weighted flux, so a uniform field stays
+        uniform on a grid whose ``xmsf`` varies; ``False`` is REAM's own
+        ``TPSX``/``TPSY``. See :func:`~mint.pressure_pre_update`. Identical for a
+        constant ``xmsf``.
+    g_flux : float, optional
+        Gravity in the horizontal kernel's flux conversion. Defaults to
+        ``g_p2m``, so ``ALPHA`` balances line mass and end fluxes in the same
+        units and a uniform field stays uniform to round-off. REAM hardcodes
+        9.81 against ``P2M``'s 9.8 (README, Deviations item 7); pass
+        ``g_flux=9.81`` with ``area_weighted=False`` for REAM exactly.
 
     Returns
     -------
@@ -306,7 +318,8 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
 
     # Pressure fields stay in the met dtype for the mass sums; `lo` makes the
     # working-precision copies the kernels see.
-    tpsx, tpsy, tpsz = pressure_pre_update(met, grid, dt)
+    tpsx, tpsy, tpsz = pressure_pre_update(met, grid, dt, area_weighted=area_weighted)
+    g_flux = g_p2m if g_flux is None else g_flux
     lo = (lambda a: jnp.asarray(a, work)) if split else (lambda a: a)
     q_w = jnp.asarray(q, work) if split else q
     # dt must be in the working dtype too, or the flux carry (and through it
@@ -342,6 +355,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         q_hi=q[:, ys, ks, :],
         ps0_hi=_met(dp[:, ys, ks], 0),
         ps1_hi=_met(tpsx[:, ys, ks], 0),
+        g_flux=g_flux,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(q_i)
@@ -363,6 +377,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         q_hi=jnp.moveaxis(q[xs, :, ks, :], 1, 0),
         ps0_hi=_met(tpsx[xs, :, ks], 1),
         ps1_hi=_met(tpsy[xs, :, ks], 1),
+        g_flux=g_flux,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(jnp.moveaxis(q_i, 0, 1))

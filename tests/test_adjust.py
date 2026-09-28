@@ -131,3 +131,29 @@ def test_tracer_that_reaches_the_ground_is_not_lost():
 def _no_diffusion(nx, ny, nz):
     z = jnp.zeros((nx, ny, nz))
     return mint.DiffusionMet(dzq=z + 100.0, xzb=z, den=z + 2.5e25)
+
+
+@pytest.mark.parametrize("area_weighted", [True, False])
+def test_uniform_field_on_a_varying_map_factor(area_weighted):
+    """A well-mixed tracer must stay well mixed under divergent, adjusted winds
+    on a grid whose map factor varies (README, Deviations item 6). The
+    defaults keep it to round-off. REAM's own form (non-area-weighted pressure
+    update, and g = 9.81 in the kernel's fluxes against 9.8 in P2M; Deviations
+    6-7) moves the air with a different flux from the tracer, and the field
+    drifts -- this pins that the switches really are REAM's."""
+    nx, ny, nz, topk = 24, 18, 8, 2
+    grid = mint.Grid(nx, ny, nz, dx=36000.0)
+    met = _met(nx, ny, nz, seed=11, wind=10.0)
+    yy = np.linspace(0.0, 1.0, ny)[None, :]
+    met = met._replace(xmsf=np.broadcast_to(0.99 + 0.07 * yy ** 2, (nx, ny)).copy())  # Lambert-like
+    dpdt = (np.random.default_rng(5).random((nx, ny, nz)) - 0.5) * 2e-4
+    adj = mint.adjust_winds(met, grid, dpdt, area_weighted=area_weighted)
+    q = jnp.ones((nx, ny, nz, 1))
+    q1, _ = mint.advect3d(q, adj, grid, 100.0, topk=topk, dtype=jnp.float64,
+                          area_weighted=area_weighted,
+                          g_flux=None if area_weighted else 9.81)
+    err = float(jnp.abs(q1[1:-1, 1:-1, topk:] - 1).max())
+    if area_weighted:
+        assert err < 1e-12, err
+    else:
+        assert err > 1e-6, err
