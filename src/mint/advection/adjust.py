@@ -42,6 +42,7 @@ Deliberate differences from the C, none of which changes the algorithm:
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from ..grid import AdvectionMet
@@ -112,7 +113,7 @@ def _sweep_out(flux, ptend, axis):
     return jnp.moveaxis(fl + delta, 0, axis)
 
 
-def adjust_winds(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
+def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
     """Make the winds mass-consistent and derive ``wb``, REAM's ``ADJUV``.
 
     Parameters
@@ -203,3 +204,20 @@ def adjust_winds(met, grid, dpdt=None, *, return_residual=False, area_weighted=T
         residual = jnp.zeros((nx, ny), jnp.float64).at[xs, ys].set(faces[:, :, -1])
         return out, residual
     return out
+
+
+# Jitted public entry. The computation is a fixed graph of array ops (no Python
+# branching on array values), so it is compiled once per (shape, static args);
+# run eagerly it costs ~1 s per call of op-by-op dispatch on a full domain.
+# ``grid`` (a frozen, identity-hashed :class:`chem_grid.Grid`),
+# ``return_residual`` and ``area_weighted`` are static.
+_adjust_winds_jit = jax.jit(
+    _adjust_winds_impl, static_argnames=("grid", "return_residual", "area_weighted"))
+
+
+def adjust_winds(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
+    return _adjust_winds_jit(met, grid, dpdt, return_residual=return_residual,
+                             area_weighted=area_weighted)
+
+
+adjust_winds.__doc__ = _adjust_winds_impl.__doc__
