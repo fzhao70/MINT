@@ -61,10 +61,11 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         :func:`~mint.advect3d` passes its ``g_p2m`` by default to remove that.
     unroll : int
         ``lax.scan`` unroll factor for the two sweeps. ``None`` (default) is
-        :func:`~mint.advection.default_unroll`: 2 on a GPU, 1 on the CPU. The scans are
-        launch-bound on a GPU, so unrolling by 2 more than halves a sweep's time, with
-        bit-identical results; 4 or more is faster still but lets XLA fuse across
-        iterations and changes float32 rounding.
+        :func:`~mint.advection.default_unroll`: 9 on a GPU, 1 on the CPU. The scans are
+        launch-bound on a GPU, so unrolling cuts a sweep's time several-fold, with
+        bit-identical results at 2, 3, 5, 6, 7, 9, 10, 12, 16 (measured, see
+        :data:`~mint.advection.SCAN_UNROLL`); 4, 8 and 24+ are not bit-identical because XLA
+        then fuses across iterations and changes float32 rounding.
     return_flux : bool
         When false, return only the two boundary fluxes instead of the whole
         face-flux array. ``ALPHA`` needs nothing else, and both are available

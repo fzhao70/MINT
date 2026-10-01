@@ -1,9 +1,11 @@
 """``unroll`` (the ``lax.scan`` unroll factor of the sequential sweeps) against ``unroll=1``.
 
-The 1-D sweeps are launch-bound on a GPU, so the GPU default ``unroll=2``
-(``SCAN_UNROLL``) halves their kernel launches: on the full 169x113x35 domain a 16-tracer
-step goes from 119 ms to 50 ms, with bit-identical output (measured; 3 and 5 also, 4 and 8
-are not). On the CPU backend the default is 1: nothing is launch-bound there, and XLA's CPU
+The 1-D sweeps are launch-bound on a GPU, so the GPU default ``unroll=9``
+(``SCAN_UNROLL``; the 35-row tridiagonal solve is unrolled completely) cuts their kernel
+launches: on the full 169x113x35 domain a dyn substep (249 tracers, chunk 32) goes from
+1.15 s to 0.63 s, with bit-identical output (measured after 1 and 6 substeps, every species,
+for 2, 3, 5, 6, 7, 9, 10, 12, 16 and the full tridiagonal unroll; 4, 8 and 24+ are not). On the
+CPU backend the default is 1: nothing is launch-bound there, and XLA's CPU
 backend contracts multiply-adds across unrolled iterations, which breaks the exact
 constant-field preservation ``test_walcek_reference`` pins. The tests below pin that an
 explicit ``unroll`` leaves every kernel's results unchanged to float64 ~1e-13 / float32 a few
@@ -27,9 +29,19 @@ from test_driver import case
 DT = 300.0
 
 
-def test_default_unroll_is_two_on_accelerators_and_one_on_cpu():
-    assert SCAN_UNROLL == 2
-    assert default_unroll() == (1 if jax.default_backend() == "cpu" else 2)
+def test_default_unroll_is_nine_on_accelerators_and_one_on_cpu():
+    assert SCAN_UNROLL == 9
+    assert default_unroll() == (1 if jax.default_backend() == "cpu" else 9)
+
+
+def test_default_tridiag_unroll_is_the_whole_column_up_to_the_limit():
+    from mint.advection import TRIDIAG_FULL_UNROLL_MAX, default_tridiag_unroll
+    if jax.default_backend() == "cpu":
+        assert default_tridiag_unroll(35) == default_tridiag_unroll(500) == 1
+    else:
+        assert default_tridiag_unroll(35) == 35
+        assert default_tridiag_unroll(TRIDIAG_FULL_UNROLL_MAX) == TRIDIAG_FULL_UNROLL_MAX
+        assert default_tridiag_unroll(TRIDIAG_FULL_UNROLL_MAX + 1) == SCAN_UNROLL
 
 
 def _rel(x, y):
@@ -50,7 +62,7 @@ def _line(rng, n, f, vertical):
     return q, u, jnp.asarray(rng.uniform(3e4, 4e4, (n, a, 1, 1)), f), ps0, ps1, xps
 
 
-@pytest.mark.parametrize("unroll", [2, 3, 7])
+@pytest.mark.parametrize("unroll", [2, 3, 7, 9])
 @pytest.mark.parametrize("return_flux", [True, False])
 @pytest.mark.parametrize("kind", ["h", "v"])
 def test_kernels_unrolled_equal_unrolled_once(kind, return_flux, unroll):
@@ -69,7 +81,7 @@ def test_kernels_unrolled_equal_unrolled_once(kind, return_flux, unroll):
         assert float(np.abs(fr - fn_).max()) <= tol * float(np.abs(fr).max())
 
 
-@pytest.mark.parametrize("unroll", [2, 5])
+@pytest.mark.parametrize("unroll", [2, 5, 13])
 def test_tridiagonal_solve_and_vertical_diffusion_unrolled_equal(unroll):
     rng = np.random.default_rng(6)
     n = 13

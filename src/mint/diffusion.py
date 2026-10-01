@@ -63,7 +63,7 @@ from typing import NamedTuple
 import jax.numpy as jnp
 from jax import lax
 
-from .advection.face_value import default_unroll
+from .advection.face_value import default_tridiag_unroll
 
 __all__ = ["DiffusionMet", "diffuse_column", "tri_solve", "vertical_diffusion"]
 
@@ -125,8 +125,8 @@ def tri_solve(above, below, diag, rhs, *, unroll=None):
     # The scan body indexes these with a traced counter, so they must be JAX
     # arrays; accept numpy at the call sites and in tests.
     above, below, diag, rhs = (jnp.asarray(a) for a in (above, below, diag, rhs))
-    unroll = default_unroll() if unroll is None else unroll
     n = diag.shape[0]
+    unroll = default_tridiag_unroll(n) if unroll is None else unroll
     if above.shape[0] != n - 1 or below.shape[0] != n - 1:
         raise ValueError(
             f"above/below must have length n-1 = {n - 1}, got "

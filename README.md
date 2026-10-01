@@ -761,18 +761,26 @@ until memory pressure bites. At 500 tracers on china_36km, advection takes 568
 ms with chunk 8 and 238 ms with chunk 100, and diffusion prefers 125. Tuning
 the chunk is a 2.5x win and costs nothing.
 
-**The sweeps are launch-bound, so they are unrolled by 2.** Each Walcek sweep and
-each tridiagonal solve is a `lax.scan` of 30-170 dependent steps over one row
-of a few tens of thousands of lanes. A step compiles to ~7 small kernels, so the
-time is launch latency, not arithmetic (about 100 us per step on a WSL2 GPU,
-whatever the chunk size). `unroll=2` (`mint.advection.SCAN_UNROLL`, the default
-of `mint`, `advect3d`, `vertical_diffusion`, `advect1d`, `vadvct`, `tri_solve`)
-halves the launches: on china_36km (169×113×35), one 16-tracer `mint` step goes
-from 119 ms to 50 ms with **bit-identical** output on the GPU (on the CPU XLA may
-contract a multiply-add differently, float32 round-off). `unroll=4` or `8` reach
-40 ms but let XLA fuse across iterations and change float32 rounding (~6e-7
-relative), so they are opt-in. Because the cost is per launch, not per tracer,
-a larger tracer chunk is almost free until memory pressure bites.
+**The sweeps are launch-bound, so they are unrolled (9 on a GPU, the whole
+column for the tridiagonal solve).** Each Walcek sweep and each tridiagonal
+solve is a `lax.scan` of 30-170 dependent steps over one row of a few tens of
+thousands of lanes. A step compiles to ~7 small kernels, so the time is launch
+latency, not arithmetic (about 100 us per step on a WSL2 GPU, whatever the chunk
+size). `mint.advection.SCAN_UNROLL = 9` (the GPU default of `mint`, `advect3d`,
+`vertical_diffusion`, `advect1d`, `vadvct`) and a complete unroll of the 35-row
+`tri_solve` (`default_tridiag_unroll`, up to `TRIDIAG_FULL_UNROLL_MAX = 64` rows)
+cut the launches: on china_36km (169×113×35, 249 tracers, chunk 32, one dyn
+substep including convection) the substep goes from 1.15 s (unroll 1) to 0.73 s
+(2), 0.66 s (5), 0.63 s (9) and 0.39 s with the tridiagonal solve fully unrolled,
+all **bit-identical** to unroll 1 on the GPU (after 1 and 6 substeps, every
+species). Bit-identity is not monotonic in the factor: 2, 3, 5, 6, 7, 9, 10, 12,
+16 are identical; 4, 8, 24+ (and a fully unrolled `vadvct`) let XLA fuse
+multiply-adds across iterations and differ at float64 rounding (1.7e-15 relative
+after one step, up to ~1e-7 in near-zero cells after six), so they are opt-in.
+9 is the fastest bit-identical value measured; re-check after a JAX upgrade. On
+the CPU the default is 1 (XLA's CPU backend contracts multiply-adds across
+unrolled iterations). Because the cost is per launch, not per tracer, a larger
+tracer chunk is almost free until memory pressure bites.
 
 Levers not yet pulled, in order of expected value:
 - Spreading the tracers over several GPUs. It needs no communication between

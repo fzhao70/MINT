@@ -255,7 +255,8 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         Diffusion sub-cycles; defaults to REAM's 3.
     unroll : int
         ``lax.scan`` unroll factor of every sequential sweep (advection and the tridiagonal
-        solve); ``None`` (default) is 2 on a GPU, bit-identical to 1 and ~2x faster, and 1 on
+        solve); ``None`` (default) is 9 on a GPU for the advection sweeps and the whole column
+        for the tridiagonal solve (35 levels), bit-identical to 1 and ~3x faster, and 1 on
         the CPU. See :func:`~mint.advection.walcek_h.advect1d`.
     restore_boundaries : bool
         Restore the outer rings and the top ``topk`` layers at the end, as

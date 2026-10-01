@@ -23,24 +23,46 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-#: ``lax.scan`` unroll factor MINT's sequential sweeps (the two Walcek advection kernels and
-#: the tridiagonal solve) use on an accelerator. The sweeps run ``n`` dependent steps over a
-#: row of a few tens of thousands of lanes, so on a GPU their cost is the kernel launches of
-#: the loop body, not arithmetic. ``unroll=2`` halves the launches and, measured on the full
-#: 169x113x35 domain, takes a 16-tracer step from 119 ms to 50 ms with **bit-identical**
-#: output. ``unroll=4``/``8`` reach 40 ms but are not bit-identical (XLA then fuses
-#: multiply-adds across iterations: ~6e-7 relative, float32 rounding), so they are opt-in.
+#: ``lax.scan`` unroll factor MINT's sequential sweeps (the two Walcek advection kernels, and the
+#: tridiagonal solve when it is longer than :data:`TRIDIAG_FULL_UNROLL_MAX`) use on an
+#: accelerator. The sweeps run ``n`` dependent steps over a row of a few tens of thousands of
+#: lanes, so on a GPU their cost is the kernel launches of the loop body, not arithmetic.
+#: Unrolling cuts the launches. Measured on the full 169x113x35 domain, 249 species, chunk 32 (one
+#: RTX 4070 Ti, WSL2), one dyn substep: unroll 1: 1.15 s, 2: 0.73 s, 3: 0.69 s, 5: 0.66 s,
+#: 9: 0.63 s, **all bit-identical to 1** (after 1 and 6 substeps, every species; so are 6, 7, 10,
+#: 12, 16). 4, 8 and >= 24 are NOT bit-identical (XLA then fuses multiply-adds across
+#: iterations: ~1.7e-15 relative after one step, float64 rounding amplified to ~1e-7 in
+#: near-zero cells after six), although a little faster. 9 is the fastest bit-identical
+#: value measured; which factors stay bit-identical depends on XLA's fusion decisions, so
+#: re-check after a JAX upgrade (``tests/test_unroll.py`` pins agreement to rounding, not
+#: bit-identity).
 #: On the CPU backend the default is 1: nothing is launch-bound there, and the unrolled
 #: loop lets XLA's CPU backend contract the multiply-adds that
 #: :func:`mass_change`'s barrier exists to keep apart.
-SCAN_UNROLL = 2
+SCAN_UNROLL = 9
+
+#: Longest tridiagonal system :func:`default_tridiag_unroll` unrolls completely (on an
+#: accelerator). REAM's columns have 35 levels: the whole forward elimination and back
+#: substitution then compile to a handful of fused kernels instead of two ~35-iteration loops,
+#: still bit-identical to ``unroll=1`` (measured: dyn substep 0.43 -> 0.39 s on top of
+#: ``SCAN_UNROLL``). Longer systems fall back to :data:`SCAN_UNROLL` to bound compile time.
+TRIDIAG_FULL_UNROLL_MAX = 64
 
 
 def default_unroll() -> int:
     """The ``unroll=None`` default: :data:`SCAN_UNROLL` on a GPU/accelerator, 1 on the CPU."""
     return 1 if jax.default_backend() == "cpu" else SCAN_UNROLL
 
-__all__ = ["SCAN_UNROLL", "default_unroll", "bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
+
+def default_tridiag_unroll(n: int) -> int:
+    """The ``unroll=None`` default of :func:`~mint.diffusion.tri_solve` for an ``n``-row
+    system: all ``n`` rows on an accelerator when ``n <= TRIDIAG_FULL_UNROLL_MAX``, else
+    :data:`SCAN_UNROLL`; 1 on the CPU."""
+    if jax.default_backend() == "cpu":
+        return 1
+    return int(n) if n <= TRIDIAG_FULL_UNROLL_MAX else SCAN_UNROLL
+
+__all__ = ["SCAN_UNROLL", "TRIDIAG_FULL_UNROLL_MAX", "default_unroll", "default_tridiag_unroll", "bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
 
 
 def mass_change(qn, ps1, q0, ps0):

@@ -291,8 +291,8 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         9.81 against ``P2M``'s 9.8 (README, Deviations item 7); pass
         ``g_flux=9.81`` with ``area_weighted=False`` for REAM exactly.
     unroll : int
-        ``lax.scan`` unroll factor of the 1-D sweeps; ``None`` (default) is 2 on a GPU
-        (same bits, launch-bound sweeps run ~2x faster) and 1 on the CPU. See
+        ``lax.scan`` unroll factor of the 1-D sweeps; ``None`` (default) is 9 on a GPU
+        (same bits, launch-bound sweeps run several times faster) and 1 on the CPU. See
         :func:`~mint.advection.walcek_h.advect1d`.
 
     Returns
