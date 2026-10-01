@@ -221,7 +221,8 @@ class TransportDiagnostics(NamedTuple):
 def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
          dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
          restore_boundaries=True, boundary=None, state_dtype=jnp.float64,
-         g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None):
+         g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
+         unroll=None):
     """One transport step for every tracer, REAM's ``MINT``.
 
     Parameters
@@ -252,6 +253,10 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         (``ream.cpp:970``).
     nstep_diffusion : int, optional
         Diffusion sub-cycles; defaults to REAM's 3.
+    unroll : int
+        ``lax.scan`` unroll factor of every sequential sweep (advection and the tridiagonal
+        solve); ``None`` (default) is 2 on a GPU, bit-identical to 1 and ~2x faster, and 1 on
+        the CPU. See :func:`~mint.advection.walcek_h.advect1d`.
     restore_boundaries : bool
         Restore the outer rings and the top ``topk`` layers at the end, as
         ``MINT`` does. Off is useful for testing the interior alone.
@@ -324,7 +329,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
         q, adv = advect3d(
             q, met.advection, grid, dt_sub, topk=topk, mw_ratio=mw_ratio, ifhadv=ifhadv,
             accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype, g_p2m=g_p2m,
-            area_weighted=area_weighted, g_flux=g_flux,
+            area_weighted=area_weighted, g_flux=g_flux, unroll=unroll,
         )
         adv_diags.append(adv)
 
@@ -341,6 +346,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
                 q, met.diffusion, dt_sub,
                 nstep=3 if nstep_diffusion is None else nstep_diffusion,
                 tendency_dtype=q.dtype, dtype=dtype, keep_from=keep_from,
+                unroll=unroll,
             )
             mass_rels.append(mass_rel)
             updated = q[:, :, ka, :] + tendency[:, :, ka, :] * dt_sub

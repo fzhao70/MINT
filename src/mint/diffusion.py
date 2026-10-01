@@ -63,6 +63,8 @@ from typing import NamedTuple
 import jax.numpy as jnp
 from jax import lax
 
+from .advection.face_value import default_unroll
+
 __all__ = ["DiffusionMet", "diffuse_column", "tri_solve", "vertical_diffusion"]
 
 NSTEP_REAM = 3  # TDIFFU_ZYZ's hardcoded sub-cycle count (mint.cpp:185)
@@ -91,7 +93,7 @@ class DiffusionMet(NamedTuple):
     den: object
 
 
-def tri_solve(above, below, diag, rhs):
+def tri_solve(above, below, diag, rhs, *, unroll=None):
     """Solve a tridiagonal system by the Thomas algorithm, no pivoting.
 
     Mirrors ``TRI_SOLVER`` (``emissions.cpp:324``) operation for operation,
@@ -123,6 +125,7 @@ def tri_solve(above, below, diag, rhs):
     # The scan body indexes these with a traced counter, so they must be JAX
     # arrays; accept numpy at the call sites and in tests.
     above, below, diag, rhs = (jnp.asarray(a) for a in (above, below, diag, rhs))
+    unroll = default_unroll() if unroll is None else unroll
     n = diag.shape[0]
     if above.shape[0] != n - 1 or below.shape[0] != n - 1:
         raise ValueError(
@@ -138,7 +141,7 @@ def tri_solve(above, below, diag, rhs):
         return (d_next, c_next), (d_next, c_next)
 
     idx = jnp.arange(n - 1)
-    _, (d_rest, c_rest) = lax.scan(eliminate, (diag[0], rhs[0]), idx)
+    _, (d_rest, c_rest) = lax.scan(eliminate, (diag[0], rhs[0]), idx, unroll=unroll)
     d = jnp.concatenate([diag[:1], d_rest], axis=0)
     c = jnp.concatenate([rhs[:1], c_rest], axis=0)
 
@@ -148,12 +151,12 @@ def tri_solve(above, below, diag, rhs):
         x = (c[i] - above[i] * x_next) / d[i]
         return x, x
 
-    _, x_rest = lax.scan(substitute, x_last, idx, reverse=True)
+    _, x_rest = lax.scan(substitute, x_last, idx, reverse=True, unroll=unroll)
     return jnp.concatenate([x_rest, x_last[None]], axis=0)
 
 
 def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
-                   conserve_mass=None, keep_from=0):
+                   conserve_mass=None, keep_from=0, unroll=None):
     """Backward-Euler Kz diffusion of a column, REAM's ``TDIFFU_1D``.
 
     Parameters
@@ -316,7 +319,7 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
         # RTHD of the next sub-cycle is CONC1 flipped, and CONC1 is the
         # solution flipped, so the two flips cancel: the solution is the next
         # right-hand side directly.
-        rhs = tri_solve(above, below, diag, rhs)
+        rhs = tri_solve(above, below, diag, rhs, unroll=unroll)
         if kf > 0:
             # layer k sits at n-1-k in the flipped solution
             exchange = exchange + coef * (widen(rhs[n - kf], kf - 1)
@@ -348,7 +351,7 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
 
 
 def vertical_diffusion(q, met, dt, *, nstep=NSTEP_REAM, tendency_dtype=None,
-                       dtype=None, conserve_mass=None, keep_from=0):
+                       dtype=None, conserve_mass=None, keep_from=0, unroll=None):
     """REAM's ``TDIFFU_ZYZ``: the Kz diffusion tendency for every column.
 
     Parameters
@@ -415,7 +418,8 @@ def vertical_diffusion(q, met, dt, *, nstep=NSTEP_REAM, tendency_dtype=None,
     kz = jnp.moveaxis(xzb, 2, 0)[..., None]
 
     cfinal, rel = diffuse_column(mr0 * den_k, layerh, kz, dt, nstep, dtype=work,
-                                 conserve_mass=conserve_mass, keep_from=keep_from)
+                                 conserve_mass=conserve_mass, keep_from=keep_from,
+                                 unroll=unroll)
     mr1 = cfinal / den_k
 
     tendency = (mr1 - mr0) / jnp.asarray(dt, hi)

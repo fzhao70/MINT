@@ -149,7 +149,8 @@ def _boundary_fluxes(flux, n, mw, vertical=False):
 
 
 def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
-                      want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, g_flux=9.81):
+                      want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, g_flux=9.81,
+                      unroll=None):
     """One horizontal direction: kernel, flux scaling, then ``ALPHA``.
 
     Every array has the swept axis leading; the met arrays carry a singleton
@@ -167,7 +168,8 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
-    qn, em, flux = advect1d(q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux)
+    qn, em, flux = advect1d(q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux,
+                            unroll=unroll)
 
     # advection.cpp:576,585 -- air-mass flux to tracer-mass flux. Applied
     # BEFORE ALPHA consumes the two boundary fluxes.
@@ -193,7 +195,7 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
 
 
 def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
-                    want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None):
+                    want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, unroll=None):
     """The vertical direction. Differs from :func:`_horizontal_sweep` in the
     flux conversion (``P2M*FMWL/XMSF**2`` rather than just ``FMWL``), in where
     that factor enters the mass sums, and in the swept range."""
@@ -201,7 +203,7 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
-    qn, em, flux = vadvct(q, w, dz0, ps0, ps1, zps, dt, return_flux=want_flux)
+    qn, em, flux = vadvct(q, w, dz0, ps0, ps1, zps, dt, return_flux=want_flux, unroll=unroll)
 
     conv = p2m * mw / xmsf2  # advection.cpp:698
     first, last = _boundary_fluxes(flux, n, conv, vertical=True)
@@ -226,7 +228,8 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
 
 
 def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=None,
-             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None):
+             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
+             unroll=None):
     """One 3-D advection step for every tracer at once.
 
     Parameters
@@ -287,6 +290,10 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         units and a uniform field stays uniform to round-off. REAM hardcodes
         9.81 against ``P2M``'s 9.8 (README, Deviations item 7); pass
         ``g_flux=9.81`` with ``area_weighted=False`` for REAM exactly.
+    unroll : int
+        ``lax.scan`` unroll factor of the 1-D sweeps; ``None`` (default) is 2 on a GPU
+        (same bits, launch-bound sweeps run ~2x faster) and 1 on the CPU. See
+        :func:`~mint.advection.walcek_h.advect1d`.
 
     Returns
     -------
@@ -358,7 +365,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         q_hi=q[:, ys, ks, :],
         ps0_hi=_met(dp[:, ys, ks], 0),
         ps1_hi=_met(tpsx[:, ys, ks], 0),
-        g_flux=g_flux,
+        g_flux=g_flux, unroll=unroll,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(q_i)
@@ -380,7 +387,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         q_hi=jnp.moveaxis(q[xs, :, ks, :], 1, 0),
         ps0_hi=_met(tpsx[xs, :, ks], 1),
         ps1_hi=_met(tpsy[xs, :, ks], 1),
-        g_flux=g_flux,
+        g_flux=g_flux, unroll=unroll,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(jnp.moveaxis(q_i, 0, 1))
@@ -405,7 +412,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         dt_w, p2m, mw, accum, fluxes,
         q_hi=jnp.moveaxis(q[xs, ys, :, :], 2, 0),
         ps0_hi=_met(tpsy[xs, ys, :], 2),
-        ps1_hi=_met(tpsz[xs, ys, :], 2),
+        ps1_hi=_met(tpsz[xs, ys, :], 2), unroll=unroll,
     )
     q = q.at[xs, ys, 1:nz, :].set(jnp.moveaxis(q_i, 0, 2))
     if fluxes:

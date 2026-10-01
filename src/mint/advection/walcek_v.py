@@ -30,13 +30,13 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import lax
 
-from .face_value import clamp, extremum_flags, face_value, mass_change, upwind_bounds
+from .face_value import clamp, default_unroll, extremum_flags, face_value, mass_change, upwind_bounds
 from .walcek_h import _assert_partition
 
 __all__ = ["vadvct"]
 
 
-def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
+def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
     """One vertical Walcek sweep.
 
     Parameters
@@ -60,6 +60,8 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
         As in :func:`~mint.advection.walcek_h.advect1d`: when false,
         return only the pair ``(flux_first, flux_last)`` that ``ALPHA`` needs,
         so the backward stack and the assembled array are never materialised.
+    unroll : int
+        ``lax.scan`` unroll factor, as in :func:`~mint.advection.walcek_h.advect1d`.
 
     Returns
     -------
@@ -72,6 +74,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
         Face fluxes, ``flux[i]`` through face ``w[i+1]``, unscaled; or the pair
         ``(flux_first, flux_last)`` when ``return_flux`` is false.
     """
+    unroll = default_unroll() if unroll is None else unroll
     n = q.shape[0]
     if n < 3:
         raise ValueError(f"need at least 3 cells, got {n}")
@@ -121,7 +124,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
         return flux_out, (qn, normal, flux_out)
 
     idx = jnp.arange(first, last + 1)
-    _, (qn_fwd, mask_fwd, flux_fwd) = lax.scan(_forward, seed_up, idx)
+    _, (qn_fwd, mask_fwd, flux_fwd) = lax.scan(_forward, seed_up, idx, unroll=unroll)
 
     # flux_up[j] is face w[j+1]'s flux from the forward sweep, j = 0..n-1.
     flux_up = jnp.concatenate([seed_up[None], flux_fwd], axis=0)
@@ -169,7 +172,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True):
         return (carry_out, em_out), emitted
 
     (carry_last, em), bwd_out = lax.scan(
-        _backward, (zero, zero), idx, reverse=True
+        _backward, (zero, zero), idx, reverse=True, unroll=unroll
     )
     qn_bwd, mask_bwd = bwd_out[0], bwd_out[1]
 

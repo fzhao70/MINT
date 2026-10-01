@@ -761,6 +761,19 @@ until memory pressure bites. At 500 tracers on china_36km, advection takes 568
 ms with chunk 8 and 238 ms with chunk 100, and diffusion prefers 125. Tuning
 the chunk is a 2.5x win and costs nothing.
 
+**The sweeps are launch-bound, so they are unrolled by 2.** Each Walcek sweep and
+each tridiagonal solve is a `lax.scan` of 30-170 dependent steps over one row
+of a few tens of thousands of lanes. A step compiles to ~7 small kernels, so the
+time is launch latency, not arithmetic (about 100 us per step on a WSL2 GPU,
+whatever the chunk size). `unroll=2` (`mint.advection.SCAN_UNROLL`, the default
+of `mint`, `advect3d`, `vertical_diffusion`, `advect1d`, `vadvct`, `tri_solve`)
+halves the launches: on china_36km (169×113×35), one 16-tracer `mint` step goes
+from 119 ms to 50 ms with **bit-identical** output on the GPU (on the CPU XLA may
+contract a multiply-add differently, float32 round-off). `unroll=4` or `8` reach
+40 ms but let XLA fuse across iterations and change float32 rounding (~6e-7
+relative), so they are opt-in. Because the cost is per launch, not per tracer,
+a larger tracer chunk is almost free until memory pressure bites.
+
 Levers not yet pulled, in order of expected value:
 - Spreading the tracers over several GPUs. It needs no communication between
   them, so it should scale near-linearly; see

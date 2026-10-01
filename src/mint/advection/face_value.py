@@ -19,10 +19,28 @@ module is itself the argument that the correction is right, and
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 from jax import lax
 
-__all__ = ["bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
+#: ``lax.scan`` unroll factor MINT's sequential sweeps (the two Walcek advection kernels and
+#: the tridiagonal solve) use on an accelerator. The sweeps run ``n`` dependent steps over a
+#: row of a few tens of thousands of lanes, so on a GPU their cost is the kernel launches of
+#: the loop body, not arithmetic. ``unroll=2`` halves the launches and, measured on the full
+#: 169x113x35 domain, takes a 16-tracer step from 119 ms to 50 ms with **bit-identical**
+#: output. ``unroll=4``/``8`` reach 40 ms but are not bit-identical (XLA then fuses
+#: multiply-adds across iterations: ~6e-7 relative, float32 rounding), so they are opt-in.
+#: On the CPU backend the default is 1: nothing is launch-bound there, and the unrolled
+#: loop lets XLA's CPU backend contract the multiply-adds that
+#: :func:`mass_change`'s barrier exists to keep apart.
+SCAN_UNROLL = 2
+
+
+def default_unroll() -> int:
+    """The ``unroll=None`` default: :data:`SCAN_UNROLL` on a GPU/accelerator, 1 on the CPU."""
+    return 1 if jax.default_backend() == "cpu" else SCAN_UNROLL
+
+__all__ = ["SCAN_UNROLL", "default_unroll", "bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
 
 
 def mass_change(qn, ps1, q0, ps0):

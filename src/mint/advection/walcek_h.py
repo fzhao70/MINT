@@ -30,12 +30,12 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from .face_value import clamp, extremum_flags, face_value, mass_change, upwind_bounds
+from .face_value import clamp, default_unroll, extremum_flags, face_value, mass_change, upwind_bounds
 
 __all__ = ["advect1d"]
 
 
-def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
+def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=None):
     """One horizontal Walcek sweep.
 
     Parameters
@@ -59,6 +59,12 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
         **9.81** (``advection.cpp:140``) while ``P2M`` uses 9.8, so ``ALPHA``
         balances a line mass and its end fluxes in units 0.1% apart;
         :func:`~mint.advect3d` passes its ``g_p2m`` by default to remove that.
+    unroll : int
+        ``lax.scan`` unroll factor for the two sweeps. ``None`` (default) is
+        :func:`~mint.advection.default_unroll`: 2 on a GPU, 1 on the CPU. The scans are
+        launch-bound on a GPU, so unrolling by 2 more than halves a sweep's time, with
+        bit-identical results; 4 or more is faster still but lets XLA fuse across
+        iterations and changes float32 rounding.
     return_flux : bool
         When false, return only the two boundary fluxes instead of the whole
         face-flux array. ``ALPHA`` needs nothing else, and both are available
@@ -89,6 +95,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
     either sweep runs -- that is what lets the two scans be written
     independently and combined with a ``where``.
     """
+    unroll = default_unroll() if unroll is None else unroll
     n = q.shape[0]
     if n < 3:
         raise ValueError(f"need at least 3 cells (2 boundary + 1 interior), got {n}")
@@ -143,7 +150,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
         return flux_out, (qn, normal, flux_out)
 
     idx = jnp.arange(first, last + 1)
-    _, (qn_fwd, mask_fwd, flux_fwd) = lax.scan(_forward, seed_up, idx)
+    _, (qn_fwd, mask_fwd, flux_fwd) = lax.scan(_forward, seed_up, idx, unroll=unroll)
 
     # flux_up[j] is the flux through face u[j+1] as computed by the forward
     # sweep, for j = 0..n-2; index 0 is the boundary seed.
@@ -204,7 +211,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81):
         return (carry_out, em_out), emitted
 
     (carry_last, em), bwd_out = lax.scan(
-        _backward, (seed_dn, jnp.zeros_like(seed_dn)), idx, reverse=True
+        _backward, (seed_dn, jnp.zeros_like(seed_dn)), idx, reverse=True, unroll=unroll
     )
     qn_bwd, mask_bwd = bwd_out[0], bwd_out[1]
 
