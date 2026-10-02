@@ -585,3 +585,37 @@ def test_last_diffusivity_entry_is_never_read():
     a = np.asarray(mint.mint(q, base, grid, DT, topk=topk)[0])
     b = np.asarray(mint.mint(q, met2, grid, DT, topk=topk)[0])
     np.testing.assert_array_equal(a, b)
+
+
+# ------------------------------------------------------- vertical sub-stepping
+
+
+def test_nsub_vertical_default_changes_nothing():
+    grid, met, q0, topk = case()
+    a, _ = mint.mint(q0, met, grid, DT, topk=topk, nsub=2)
+    b, _ = mint.mint(q0, met, grid, DT, topk=topk, nsub=2, nsub_vertical=1)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+def test_nsub_vertical_is_close_to_sub_stepping_the_whole_step():
+    """Sub-stepping only the vertical sweep is another valid splitting of the same step,
+    not the same arithmetic, so it agrees with full sub-stepping to the order of the
+    splitting error: far closer to it than either is to the starting field."""
+    grid, met, q0, topk = case()
+    full, _ = mint.mint(q0, met, grid, DT, topk=topk, nsub=2)
+    split, d = mint.mint(q0, met, grid, DT, topk=topk, nsub=1, nsub_vertical=2)
+    assert np.all(np.isfinite(np.asarray(split)))
+    assert int(np.asarray(d.n_negative_advection).sum()) == 0
+    change = np.abs(np.asarray(full) - np.asarray(q0)).max()
+    assert np.abs(np.asarray(split) - np.asarray(full)).max() < 0.1 * change
+
+
+def test_reverse_mode_works_with_nsub_vertical():
+    grid, met, q0, topk = case()
+
+    def objective(q_):
+        out, _ = mint.mint(q_, met, grid, DT, topk=topk, nsub_vertical=2)
+        return jnp.sum(out**2)
+
+    g = jax.grad(objective)(jnp.asarray(q0))
+    assert np.all(np.isfinite(np.asarray(g))) and float(jnp.abs(g).max()) > 0

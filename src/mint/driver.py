@@ -222,7 +222,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
          dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
          restore_boundaries=True, boundary=None, state_dtype=jnp.float64,
          g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
-         unroll=None):
+         unroll=None, nsub_vertical=1):
     """One transport step for every tracer, REAM's ``MINT``.
 
     Parameters
@@ -243,6 +243,14 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
     nsub : int
         Sub-steps per call. REAM starts at 1 and subdivides adaptively on a
         negative; see the module docstring for why that is fixed here.
+    nsub_vertical : int
+        Vertical sweeps per sub-step (default 1). Each of the ``nsub`` sub-steps then runs the
+        horizontal sweeps once and the vertical sweep ``nsub_vertical`` times, so the vertical
+        sweep takes ``nsub * nsub_vertical`` steps of ``dt/(nsub*nsub_vertical)`` in all while
+        the horizontal sweeps and the diffusion take ``nsub``. Use it when the vertical Courant
+        number alone asks for sub-steps: ``nsub = ceil(C_horizontal/limit)`` and
+        ``nsub_vertical = ceil(C_vertical/limit/nsub)`` do the least work that keeps every
+        sweep inside the limit. See :func:`~mint.advection.advect3d`.
     mw_ratio, ifhadv, dtype, fluxes, accum_dtype, g_p2m, area_weighted, g_flux
         Passed to :func:`~mint.advection.advect3d`. The defaults keep a uniform
         field uniform; ``area_weighted=False, g_flux=9.81`` reproduces REAM's
@@ -331,6 +339,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
             q, met.advection, grid, dt_sub, topk=topk, mw_ratio=mw_ratio, ifhadv=ifhadv,
             accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype, g_p2m=g_p2m,
             area_weighted=area_weighted, g_flux=g_flux, unroll=unroll,
+            nsub_vertical=nsub_vertical,
         )
         adv_diags.append(adv)
 

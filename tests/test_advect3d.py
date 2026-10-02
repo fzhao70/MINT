@@ -622,3 +622,92 @@ def test_split_precision_makes_alpha_conserve_exactly():
     )
     assert 1e-10 < rel < 1e-1, f"expected float32-level difference, got {rel:.2e}"
     assert np.asarray(q_split).dtype == np.float64, "state must keep its dtype"
+
+
+# ------------------------------------------------- vertical sweep in sub-steps
+
+
+def test_nsub_vertical_one_is_the_single_sweep():
+    """The default must be the code it always was, bit for bit."""
+    nx, ny, nz, nt = 11, 10, 9, 2
+    grid = Grid(nx, ny, nz, dx=DX)
+    met = uniform_met(nx, ny, nz, u=9.0, v=-5.0, w=1.0e-5)
+    q = cone(nx, ny, nz, nt) + 0.2
+    a, da = advect3d(q, met, grid, DT, topk=1)
+    b, db = advect3d(q, met, grid, DT, topk=1, nsub_vertical=1)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    for x, y in zip(da, db):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+
+
+def test_nsub_vertical_keeps_a_constant_field_and_the_mass_budget():
+    """Splitting the vertical sweep must not cost either exactness property: a constant
+    field stays constant, and ``mass(tpsz, q_final) == mass(dp, q_initial) + sum(tf)`` with
+    ``tf[2]`` now the sum over the vertical sweeps."""
+    nx, ny, nz, nt = 11, 10, 9, 2
+    grid = Grid(nx, ny, nz, dx=DX)
+    met = uniform_met(nx, ny, nz, u=9.0, v=-5.0, w=1.0e-5)
+
+    flat = np.full((nx, ny, nz, nt), 2.5, np.float32)
+    out, _ = advect3d(flat, met, grid, DT, topk=1, nsub_vertical=3)
+    np.testing.assert_allclose(np.asarray(out), flat, rtol=1e-6, atol=1e-6)
+
+    q = cone(nx, ny, nz, nt) + 0.2
+    q_new, diag = advect3d(q, met, grid, DT, topk=1, nsub_vertical=3)
+    for t in range(nt):
+        m0 = interior_mass(q, met.dp, grid, t)
+        m1 = interior_mass(q_new, diag.tpsz, grid, t)
+        tf = float(np.asarray(diag.tf, np.float64)[:, t].sum())
+        np.testing.assert_allclose(m1, m0 + tf, rtol=1e-6, err_msg=f"tracer {t}")
+
+
+def test_nsub_vertical_keeps_a_constant_field_when_the_pressure_moves():
+    """With divergent winds the layer pressure changes during the step, and the vertical
+    sweeps see it in ``nsub_vertical`` equal parts. Winds built by ``adjust_winds`` are
+    mass-consistent, so a constant field must still come out constant."""
+    nx, ny, nz, nt = 12, 11, 8, 1
+    grid = Grid(nx, ny, nz, dx=DX)
+    rng = np.random.default_rng(3)
+    raw = AdvectionMet(
+        ub=(rng.random((nx + 1, ny, nz)) - 0.5) * 30, vb=(rng.random((nx, ny + 1, nz)) - 0.5) * 30,
+        wb=np.zeros((nx, ny, nz)), dp=18 + 4 * rng.random((nx, ny, nz)),
+        psb=np.zeros((nx, ny)), xmsf=0.95 + 0.1 * rng.random((nx, ny)))
+    raw = raw._replace(psb=raw.dp.sum(-1))
+    met = mint.adjust_winds(raw, grid)
+    flat = np.full((nx, ny, nz, nt), 1.7)
+    for nv in (1, 2, 4):
+        out, _ = advect3d(flat, met, grid, DT, topk=1, nsub_vertical=nv, dtype=jnp.float64)
+        np.testing.assert_allclose(np.asarray(out)[1:-1, 1:-1], 1.7, rtol=1e-9, err_msg=f"nsub_vertical={nv}")
+
+
+def test_nsub_vertical_handles_a_vertical_courant_number_above_one():
+    """The case it exists for: a vertical wind that crosses more than one layer per step.
+    Two sweeps bring every sweep's Courant number under one, the field stays inside its
+    range (up to ``ALPHA``), and the blob moves as far as it does with the whole step
+    halved."""
+    nx, ny, nz, nt = 9, 8, 12, 1
+    grid = Grid(nx, ny, nz, dx=DX)
+    w = 1.3 * (DP0 / PSB0) / DT  # Courant number 1.3 at dt
+    met = uniform_met(nx, ny, nz, w=w)
+    q = cone(nx, ny, nz, nt, centre=(nx // 2, ny // 2, 5))
+
+    split, diag = advect3d(q, met, grid, DT, topk=1, nsub_vertical=2)
+    a = float(np.asarray(diag.alpha_max).max())
+    assert np.asarray(split).max() <= q.max() * max(a, 1.0) + 1e-6
+    assert np.asarray(split).min() >= -1e-12
+
+    halves = q
+    for _ in range(2):
+        halves, _ = advect3d(halves, met, grid, DT / 2, topk=1)
+    # no horizontal wind and a pressure that does not move: the two are the same sweeps
+    np.testing.assert_allclose(np.asarray(split), np.asarray(halves), rtol=1e-6, atol=1e-7)
+    assert abs(_centroid(split, 2) - _centroid(q, 2)) > 1.0
+
+
+def test_nsub_vertical_must_be_a_positive_integer():
+    grid = Grid(9, 8, 7, dx=DX)
+    met = uniform_met(9, 8, 7)
+    q = cone(9, 8, 7, 1)
+    for bad in (0, -1, 1.5):
+        with pytest.raises(ValueError, match="nsub_vertical"):
+            advect3d(q, met, grid, DT, topk=1, nsub_vertical=bad)

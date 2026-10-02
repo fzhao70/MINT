@@ -229,7 +229,7 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
 
 def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=None,
              fluxes=True, dtype=None, g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
-             unroll=None):
+             unroll=None, nsub_vertical=1):
     """One 3-D advection step for every tracer at once.
 
     Parameters
@@ -294,6 +294,16 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         ``lax.scan`` unroll factor of the 1-D sweeps; ``None`` (default) is 9 on a GPU
         (same bits, launch-bound sweeps run several times faster) and 1 on the CPU. See
         :func:`~mint.advection.walcek_h.advect1d`.
+    nsub_vertical : int
+        Run the vertical sweep as this many sweeps of ``dt/nsub_vertical`` (default 1, REAM's
+        single sweep). The horizontal sweeps still run once with the full ``dt``. For when only
+        the vertical Courant number ``|wb|*dt/(dp/psb)`` is too large for one sweep, which on a
+        coarse grid is the usual case: the horizontal sweeps are most of the cost and need no
+        help. The layer pressure moves from ``tpsy`` to ``tpsz`` in equal parts, one per
+        sweep; the pre-update is linear in ``dt``, so each part is exactly the pre-update of
+        its own ``dt/nsub_vertical`` and every sweep is as mass-consistent as the single one.
+        ``diag.zflux``, ``em[2]`` and ``tf[2]`` are sums over the sweeps and ``alpha_max[2]``
+        their maximum, so the mass budget reads as before.
 
     Returns
     -------
@@ -301,6 +311,9 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     diag : :class:`AdvectionDiagnostics`
     """
     check_grid(grid, topk)
+    if int(nsub_vertical) != nsub_vertical or nsub_vertical < 1:
+        raise ValueError(f"nsub_vertical must be a positive integer, got {nsub_vertical}")
+    nsub_vertical = int(nsub_vertical)
     nx, ny, nz = grid.shape
     # The precision floor: the state is always float64 (README, "Precision").
     # A float32 q is promoted; only the sweeps drop to `dtype`.
@@ -401,23 +414,43 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     w = jnp.concatenate(
         [-jnp.asarray(met.wb)[xs, ys, :], jnp.zeros_like(dp[xs, ys, :1])], axis=2
     )
-    q_i, flux, em, tf, alpha = _vertical_sweep(
-        lo(jnp.moveaxis(q[xs, ys, :, :], 2, 0)),
-        lo(_met(w, 2)),
-        lo(_met(dp[xs, ys, :] / psb[xs, ys, None], 2)),
-        lo(_met(tpsy[xs, ys, :], 2)),
-        lo(_met(tpsz[xs, ys, :], 2)),
-        lo(_met(dp[xs, ys, :], 2)),
-        xmsf2[xs, ys, None],
-        dt_w, p2m, mw, accum, fluxes,
-        q_hi=jnp.moveaxis(q[xs, ys, :, :], 2, 0),
-        ps0_hi=_met(tpsy[xs, ys, :], 2),
-        ps1_hi=_met(tpsz[xs, ys, :], 2), unroll=unroll,
-    )
-    q = q.at[xs, ys, 1:nz, :].set(jnp.moveaxis(q_i, 0, 2))
-    if fluxes:
-        zflux = zflux.at[xs, ys, :, :].set(jnp.moveaxis(flux, 0, 2))
-    em_z, tf_z, a_z = reduce(em, tf, alpha)
+    # The pressure goes from tpsy to tpsz in nsub_vertical equal parts. The two ends are
+    # taken as they are, so one sweep is exactly the code it always was.
+    ps_lo, ps_hi = tpsy[xs, ys, :], tpsz[xs, ys, :]
+    dt_z = dt_w if nsub_vertical == 1 else jnp.asarray(dt / nsub_vertical, work)
+
+    def ps_at(m):
+        if m == 0:
+            return ps_lo
+        if m == nsub_vertical:
+            return ps_hi
+        return ps_lo + (ps_hi - ps_lo) * (m / nsub_vertical)
+
+    em_z = tf_z = a_z = None
+    for m in range(nsub_vertical):
+        ps0_z, ps1_z = ps_at(m), ps_at(m + 1)
+        q_i, flux, em, tf, alpha = _vertical_sweep(
+            lo(jnp.moveaxis(q[xs, ys, :, :], 2, 0)),
+            lo(_met(w, 2)),
+            lo(_met(dp[xs, ys, :] / psb[xs, ys, None], 2)),
+            lo(_met(ps0_z, 2)),
+            lo(_met(ps1_z, 2)),
+            lo(_met(dp[xs, ys, :], 2)),
+            xmsf2[xs, ys, None],
+            dt_z, p2m, mw, accum, fluxes,
+            q_hi=jnp.moveaxis(q[xs, ys, :, :], 2, 0),
+            ps0_hi=_met(ps0_z, 2),
+            ps1_hi=_met(ps1_z, 2), unroll=unroll,
+        )
+        q = q.at[xs, ys, 1:nz, :].set(jnp.moveaxis(q_i, 0, 2))
+        if fluxes:
+            z_m = jnp.moveaxis(flux, 0, 2)
+            zflux = zflux.at[xs, ys, :, :].set(z_m) if m == 0 else zflux.at[xs, ys, :, :].add(z_m)
+        em_m, tf_m, a_m = reduce(em, tf, alpha)
+        if m == 0:
+            em_z, tf_z, a_z = em_m, tf_m, a_m
+        else:
+            em_z, tf_z, a_z = em_z + em_m, tf_z + tf_m, jnp.maximum(a_z, a_m)
 
     diag = AdvectionDiagnostics(
         xflux=xflux, yflux=yflux, zflux=zflux,

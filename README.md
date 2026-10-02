@@ -358,6 +358,18 @@ REAM's own form). Check `|wb|*dt/(dp/psb)` yourself if your winds are strong:
 on the China 36 km met it reaches ~1.5 at `dt = 300` s, so pass `nsub` to keep
 it below REAM's `COURAN = 0.5`.
 
+When only the vertical Courant number is too large, as on that grid (the
+horizontal ones stay below 0.8 at 300 s), pass `nsub_vertical` instead:
+`mint(..., nsub=1, nsub_vertical=2)` runs the two horizontal sweeps once and
+the vertical sweep twice with half the step, moving the layer pressure from
+`tpsy` to `tpsz` in equal parts. The horizontal sweeps are most of a step's
+cost, so this is much cheaper than `nsub=2`. In general
+`nsub = ceil(C_horizontal/limit)` and `nsub_vertical = ceil(C_vertical/limit/nsub)`
+do the least work that keeps every sweep inside the limit. It is another valid
+splitting of the same step, not the same arithmetic as `nsub`: the two agree
+exactly without horizontal wind and to the splitting error otherwise. The
+default, `nsub_vertical=1`, is the single sweep, bit for bit.
+
 ---
 
 ## 🧱 Boundary conditions
