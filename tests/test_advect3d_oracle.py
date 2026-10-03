@@ -39,7 +39,10 @@ def _fixture(seed, nx=9, ny=8, nz=7, topk=1, background=0.5):
     reproduces faithfully as NaN. Real tracers always carry a background.
     """
     rng = np.random.default_rng(seed)
-    f32 = lambda *s: rng.random(s).astype(np.float32)
+
+    def f32(*s):
+        return rng.random(s).astype(np.float32)
+
     dp = (18.0 + 4.0 * f32(nx, ny, nz)).astype(np.float32)
     psb = (990.0 + 20.0 * f32(nx, ny)).astype(np.float32)
     met = AdvectionMet(
@@ -67,10 +70,17 @@ def _run_oracle(grid, met, q, mw, topk, ifhadv=True):
 
     return advect_seq(
         np.asarray(q)[..., 0].copy(),
-        np.asarray(met.ub), np.asarray(met.vb), np.asarray(met.wb),
-        np.asarray(met.dp), np.asarray(met.psb),
-        float(grid.dx), np.asarray(met.xmsf), float(DT),
-        topk, float(mw), ifhadv,
+        np.asarray(met.ub),
+        np.asarray(met.vb),
+        np.asarray(met.wb),
+        np.asarray(met.dp),
+        np.asarray(met.psb),
+        float(grid.dx),
+        np.asarray(met.xmsf),
+        float(DT),
+        topk,
+        float(mw),
+        ifhadv,
     )
 
 
@@ -81,8 +91,13 @@ def test_matches_oracle(seed, topk):
     mw = 46.0 / 28.9
 
     q_jax, diag = advect3d(
-        q, met, grid, np.float32(DT), topk=topk,
-        mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
+        q,
+        met,
+        grid,
+        np.float32(DT),
+        topk=topk,
+        mw_ratio=np.array([mw], np.float32),
+        accum_dtype=jnp.float32,
         **REAM_EXACT,
     )
     q_ref, ref = _run_oracle(grid, met, q, mw, topk)
@@ -94,7 +109,10 @@ def test_matches_oracle(seed, topk):
         got = np.asarray(getattr(diag, name), np.float64)
         want = np.asarray(ref[name], np.float64)
         np.testing.assert_allclose(
-            got, want, rtol=2e-6, atol=2e-6 * np.abs(want).max(),
+            got,
+            want,
+            rtol=2e-6,
+            atol=2e-6 * np.abs(want).max(),
             err_msg=f"{name} (seed={seed}, topk={topk})",
         )
 
@@ -102,7 +120,9 @@ def test_matches_oracle(seed, topk):
     # the ALPHA mass sums (sequential loop vs jnp.sum).
     got = np.asarray(q_jax, np.float64)[..., 0]
     np.testing.assert_allclose(
-        got, np.asarray(q_ref, np.float64), rtol=5e-5,
+        got,
+        np.asarray(q_ref, np.float64),
+        rtol=5e-5,
         atol=5e-5 * np.abs(q_ref).max(),
         err_msg=f"q (seed={seed}, topk={topk})",
     )
@@ -110,7 +130,8 @@ def test_matches_oracle(seed, topk):
     # ALPHA itself, via the reported per-direction maxima.
     np.testing.assert_allclose(
         np.asarray(diag.alpha_max, np.float64)[:, 0],
-        np.asarray(ref["scale"], np.float64), rtol=5e-5,
+        np.asarray(ref["scale"], np.float64),
+        rtol=5e-5,
         err_msg=f"alpha_max (seed={seed}, topk={topk})",
     )
 
@@ -120,8 +141,13 @@ def test_matches_oracle_flux_diagnostics(seed):
     grid, met, q, topk = _fixture(seed)
     mw = 48.0 / 28.9
     _, diag = advect3d(
-        q, met, grid, np.float32(DT), topk=topk,
-        mw_ratio=np.array([mw], np.float32), accum_dtype=jnp.float32,
+        q,
+        met,
+        grid,
+        np.float32(DT),
+        topk=topk,
+        mw_ratio=np.array([mw], np.float32),
+        accum_dtype=jnp.float32,
         **REAM_EXACT,
     )
     _, ref = _run_oracle(grid, met, q, mw, topk)
@@ -144,32 +170,45 @@ def test_ifhadv_false_matches_oracle():
     grid, met, q, topk = _fixture(5)
     mw = 1.0
     q_jax, _ = advect3d(
-        q, met, grid, np.float32(DT), topk=topk, mw_ratio=np.array([mw], np.float32),
-        accum_dtype=jnp.float32, ifhadv=False, **REAM_EXACT,
+        q,
+        met,
+        grid,
+        np.float32(DT),
+        topk=topk,
+        mw_ratio=np.array([mw], np.float32),
+        accum_dtype=jnp.float32,
+        ifhadv=False,
+        **REAM_EXACT,
     )
     q_ref, _ = _run_oracle(grid, met, q, mw, topk, ifhadv=False)
     np.testing.assert_allclose(
-        np.asarray(q_jax, np.float64)[..., 0], np.asarray(q_ref, np.float64),
-        rtol=5e-5, atol=5e-5 * np.abs(q_ref).max(),
+        np.asarray(q_jax, np.float64)[..., 0],
+        np.asarray(q_ref, np.float64),
+        rtol=5e-5,
+        atol=5e-5 * np.abs(q_ref).max(),
     )
 
 
 def test_float64_accumulation_is_a_small_improvement_not_a_change():
     """The production default accumulates ``ALPHA`` in float64. Confirm that
     only moves ``q`` by float32 round-off relative to REAM's own float32
-    arithmetic -- i.e. it is a precision fix, not a different scheme."""
+    arithmetic -- i.e. it is a precision fix, not a different scheme.
+    """
     grid, met, q, topk = _fixture(11)
     mw = np.array([1.0], np.float32)
-    q32, d32 = advect3d(q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw,
-                        accum_dtype=jnp.float32)
-    q64, d64 = advect3d(q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw,
-                        accum_dtype=jnp.float64)
+    q32, d32 = advect3d(
+        q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw, accum_dtype=jnp.float32
+    )
+    q64, d64 = advect3d(
+        q, met, grid, np.float32(DT), topk=topk, mw_ratio=mw, accum_dtype=jnp.float64
+    )
     a32 = np.asarray(q32, np.float64)
     a64 = np.asarray(q64, np.float64)
     rel = np.abs(a64 - a32).max() / np.abs(a32).max()
     assert rel < 1e-5, f"float64 accumulation changed q by {rel:.2e}"
     # and the alphas agree to the same order
     np.testing.assert_allclose(
-        np.asarray(d64.alpha_max, np.float64), np.asarray(d32.alpha_max, np.float64),
+        np.asarray(d64.alpha_max, np.float64),
+        np.asarray(d32.alpha_max, np.float64),
         rtol=1e-5,
     )

@@ -31,7 +31,8 @@ P2M_GRAVITY = 9.8
 def p2m(dx, g=P2M_GRAVITY):
     """``P2M = DX2*100/9.8`` (``advection.cpp:459``), with ``DX2 = DX*DX``
     the **scalar** member set at ``ream.cpp:158`` -- not ``ADVECT1D``'s
-    local ``DX2(I) = DX0(I)**2``."""
+    local ``DX2(I) = DX0(I)**2``.
+    """
     return dx * dx * 100.0 / g
 
 

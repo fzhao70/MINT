@@ -101,7 +101,8 @@ def test_zero_diffusivity_is_an_exact_noop(name):
 def test_mass_is_conserved_to_round_off(name):
     """The thickness-weighted column sum is invariant by construction: each
     ``h`` cancels against the ``1/h`` in its own coupling coefficient, so the
-    weighted column sums of the matrix telescope to ``h`` exactly."""
+    weighted column sums of the matrix telescope to ``h`` exactly.
+    """
     layerh, kz, cinit, nstep, _ = _unpack(name)
     cfinal, _ = diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)
     m0 = float(np.sum(cinit * layerh))
@@ -115,10 +116,12 @@ def test_mass_is_conserved_to_round_off(name):
 @pytest.mark.parametrize("name", _NAMES)
 def test_no_new_extrema(name):
     """Backward-Euler diffusion with a non-negative diffusivity is a positive
-    operator: it can only flatten a profile, never overshoot it."""
+    operator: it can only flatten a profile, never overshoot it.
+    """
     layerh, kz, cinit, nstep, _ = _unpack(name)
     cfinal = np.asarray(
-        diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)[0], np.float64)
+        diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)[0], np.float64
+    )
     tol = 1e-12 * max(abs(cinit).max(), 1e-300)
     assert cfinal.max() <= cinit.max() + tol
     assert cfinal.min() >= cinit.min() - tol
@@ -126,11 +129,13 @@ def test_no_new_extrema(name):
 
 def test_extreme_diffusivity_approaches_the_well_mixed_state():
     """Backward Euler must stay stable far beyond the explicit limit. With a
-    huge ``kz`` the answer tends to the mass-weighted mean."""
+    huge ``kz`` the answer tends to the mass-weighted mean.
+    """
     name = "n3__extreme__step"
     layerh, kz, cinit, nstep, _ = _unpack(name)
     cfinal = np.asarray(
-        diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)[0], np.float64)
+        diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)[0], np.float64
+    )
     mean = float(np.sum(cinit * layerh) / np.sum(layerh))
     spread_before = cinit.max() - cinit.min()
     spread_after = cfinal.max() - cfinal.min()
@@ -148,7 +153,8 @@ def test_tri_solve_matches_a_dense_solve(seed):
     """An independent check of the Thomas implementation: build a random
     diagonally-dominant tridiagonal system and compare against a dense solve.
     REAM's ``TRI_SOLVER`` does no pivoting, so dominance is required -- which
-    the diffusion matrix always has."""
+    the diffusion matrix always has.
+    """
     rng = np.random.default_rng(seed)
     n = 24
     above = rng.uniform(-1.0, -0.1, n - 1)
@@ -175,18 +181,20 @@ def test_tri_solve_rejects_bad_shapes():
 
 def test_batching_is_independent():
     """A stack of columns must reproduce each column solved alone, bit for
-    bit: there is no cross-column reduction anywhere in the solve."""
+    bit: there is no cross-column reduction anywhere in the solve.
+    """
     names = _NAMES[:6]
     singles = [_unpack(n) for n in names]
     nstep = singles[0][3]
     singles = [s for s in singles if s[3] == nstep]
     assert len(singles) >= 2
 
-    ref = [diffuse_column(c, h, k, DT, nstep, dtype=jnp.float64)[0]
-           for h, k, c, _, _ in singles]
-    stack = lambda i: np.stack([s[i] for s in singles], axis=-1)
-    batched, _ = diffuse_column(stack(2), stack(0), stack(1), DT, nstep,
-                                dtype=jnp.float64)
+    ref = [diffuse_column(c, h, k, DT, nstep, dtype=jnp.float64)[0] for h, k, c, _, _ in singles]
+
+    def stack(i):
+        return np.stack([s[i] for s in singles], axis=-1)
+
+    batched, _ = diffuse_column(stack(2), stack(0), stack(1), DT, nstep, dtype=jnp.float64)
     for j, one in enumerate(ref):
         np.testing.assert_array_equal(np.asarray(batched[:, j]), np.asarray(one))
 
@@ -196,15 +204,15 @@ def test_batching_is_independent():
 
 def test_jit_matches_eager_and_reverse_mode_works():
     """No limiter and no tie comparisons here, so unlike the advection driver
-    this is reproducible to round-off and smoothly differentiable."""
+    this is reproducible to round-off and smoothly differentiable.
+    """
     layerh, kz, cinit, nstep, _ = _unpack("n3__pbl__random")
-    f = jax.jit(lambda c: diffuse_column(c, layerh, kz, DT, nstep,
-                                        dtype=jnp.float64)[0])
+    f = jax.jit(lambda c: diffuse_column(c, layerh, kz, DT, nstep, dtype=jnp.float64)[0])
     np.testing.assert_allclose(
         np.asarray(f(cinit)),
-        np.asarray(diffuse_column(cinit, layerh, kz, DT, nstep,
-                                  dtype=jnp.float64)[0]),
-        rtol=1e-14, atol=0.0,
+        np.asarray(diffuse_column(cinit, layerh, kz, DT, nstep, dtype=jnp.float64)[0]),
+        rtol=1e-14,
+        atol=0.0,
     )
 
     def objective(c):
@@ -218,8 +226,8 @@ def test_jit_matches_eager_and_reverse_mode_works():
     # functional must be exactly the transpose applied to the weights
     w = jnp.asarray(np.linspace(0.5, 1.5, cinit.size))
     lin = jax.grad(
-        lambda c: jnp.sum(
-            w * diffuse_column(c, layerh, kz, DT, nstep, dtype=jnp.float64)[0]))
+        lambda c: jnp.sum(w * diffuse_column(c, layerh, kz, DT, nstep, dtype=jnp.float64)[0])
+    )
     g1 = np.asarray(lin(jnp.asarray(cinit)))
     g2 = np.asarray(lin(jnp.asarray(cinit * 3.0 + 1.0)))
     np.testing.assert_allclose(g1, g2, rtol=1e-12, atol=0.0)
@@ -240,14 +248,14 @@ def _grid_met(nx, ny, nz, seed=0):
 def test_vertical_diffusion_is_the_column_solve_per_column():
     """``TDIFFU_ZYZ`` is a loop over every column, boundaries included, with a
     mixing-ratio/number-density round trip on each. Check it against a direct
-    per-column call."""
+    per-column call.
+    """
     nx, ny, nz, nt = 5, 4, 12, 2
     met = _grid_met(nx, ny, nz)
     rng = np.random.default_rng(3)
     q = rng.uniform(0.1, 1.0, (nx, ny, nz, nt))
 
-    tend, rel = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                   dtype=jnp.float64)
+    tend, rel = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, dtype=jnp.float64)
     tend = np.asarray(tend, np.float64)
     assert tend.shape == q.shape
     assert np.asarray(rel).shape == (nx, ny, nt)
@@ -260,45 +268,44 @@ def test_vertical_diffusion_is_the_column_solve_per_column():
         for j in range(ny):
             for t in range(nt):
                 cfinal, _ = diffuse_column(
-                    q[i, j, :, t] * met.den[i, j], met.dzq[i, j], met.xzb[i, j], DT,
+                    q[i, j, :, t] * met.den[i, j],
+                    met.dzq[i, j],
+                    met.xzb[i, j],
+                    DT,
                     dtype=jnp.float64,
                 )
                 mr1 = np.asarray(cfinal, np.float64) / met.den[i, j]
                 want = (mr1 - q[i, j, :, t]) / DT
-                np.testing.assert_allclose(
-                    tend[i, j, :, t], want, rtol=1e-11, atol=1e-11 * scale
-                )
+                np.testing.assert_allclose(tend[i, j, :, t], want, rtol=1e-11, atol=1e-11 * scale)
 
 
 def test_tendency_defaults_to_float32_as_ream_declares_it():
     """REAM's ``QMTEN`` is ``fvec3``, so the tendency is rounded to single
     precision before ``MINT`` applies it. Reproduced by default; float64 is
-    available and differs only by that rounding."""
+    available and differs only by that rounding.
+    """
     nx, ny, nz, nt = 3, 3, 10, 1
     met = _grid_met(nx, ny, nz)
     q = np.full((nx, ny, nz, nt), 0.5)
     q[:, :, -1, :] = 1.0
 
     t32, _ = vertical_diffusion(q, met, DT, dtype=jnp.float64)
-    t64, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                dtype=jnp.float64)
+    t64, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, dtype=jnp.float64)
     assert t32.dtype == jnp.float32
     assert t64.dtype == jnp.float64
-    np.testing.assert_allclose(
-        np.asarray(t32, np.float64), np.asarray(t64), rtol=1e-6, atol=0.0
-    )
+    np.testing.assert_allclose(np.asarray(t32, np.float64), np.asarray(t64), rtol=1e-6, atol=0.0)
 
 
 def test_vertical_diffusion_conserves_column_mass_in_mixing_ratio_terms():
     """The solve conserves ``sum(C*dzq)`` with ``C = q*den``, so applying the
-    tendency over the same ``dt`` must leave ``sum(q*den*dzq)`` unchanged."""
+    tendency over the same ``dt`` must leave ``sum(q*den*dzq)`` unchanged.
+    """
     nx, ny, nz, nt = 4, 3, 14, 1
     met = _grid_met(nx, ny, nz, seed=5)
     rng = np.random.default_rng(9)
     q = rng.uniform(0.05, 2.0, (nx, ny, nz, nt))
 
-    tend, rel = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                   dtype=jnp.float64)
+    tend, rel = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, dtype=jnp.float64)
     q_new = q + np.asarray(tend, np.float64) * DT
 
     w = (met.den * met.dzq)[..., None]
@@ -354,10 +361,8 @@ def test_float32_tendency_path_runs_end_to_end():
     nx, ny, nz, nt = 4, 4, 12, 2
     met = _grid_met(nx, ny, nz)
     q = np.random.default_rng(2).uniform(0.1, 1.0, (nx, ny, nz, nt))
-    t64, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                dtype=jnp.float64)
-    t32, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                dtype=jnp.float32)
+    t64, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, dtype=jnp.float64)
+    t32, _ = vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, dtype=jnp.float32)
     a, b = np.asarray(t64), np.asarray(t32)
     assert np.all(np.isfinite(b))
     np.testing.assert_allclose(b, a, rtol=0.0, atol=1e-5 * np.abs(a).max())
@@ -376,10 +381,7 @@ def test_solve_defaults_to_float32_while_the_state_keeps_its_dtype():
 
     # the output follows the STATE, i.e. the input
     assert diffuse_column(cinit, layerh, kz, DT, nstep)[0].dtype == jnp.float64
-    assert (
-        diffuse_column(cinit.astype(np.float32), layerh, kz, DT, nstep)[0].dtype
-        == jnp.float32
-    )
+    assert diffuse_column(cinit.astype(np.float32), layerh, kz, DT, nstep)[0].dtype == jnp.float32
 
     # ...but the solve really did run in float32 by default: the result must
     # differ from an all-float64 solve by float32 round-off, not be identical
@@ -394,10 +396,7 @@ def test_solve_defaults_to_float32_while_the_state_keeps_its_dtype():
     q = np.full((3, 3, 10, 1), 0.5)
     # the tendency dtype is separate again: REAM's QMTEN is fvec3, so float32
     assert vertical_diffusion(q, met, DT)[0].dtype == jnp.float32
-    assert (
-        vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64)[0].dtype
-        == jnp.float64
-    )
+    assert vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64)[0].dtype == jnp.float64
 
 
 def test_mass_rescale_is_exact_with_a_float64_state():

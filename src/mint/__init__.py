@@ -1,5 +1,4 @@
-"""
-mint: a differentiable, GPU-capable JAX port of REAM's tracer transport.
+"""mint: a differentiable, GPU-capable JAX port of REAM's tracer transport.
 
 See the README for the full design. This package enables float64
 in JAX at import time, matching ``chem_solver``, because the mass-conservation

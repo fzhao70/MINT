@@ -12,19 +12,19 @@ explicit ``unroll`` leaves every kernel's results unchanged to float64 ~1e-13 / 
 eps (on the CPU, where the bit-identical GPU measurement does not carry over), at the
 default factor and at ones that do not divide the line length.
 """
+
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from test_driver import case
 
 import mint
 from mint import advect1d, vadvct
 from mint.advection import SCAN_UNROLL, default_unroll
 from mint.diffusion import DiffusionMet, tri_solve, vertical_diffusion
-
-from test_driver import case
 
 DT = 300.0
 
@@ -36,6 +36,7 @@ def test_default_unroll_is_nine_on_accelerators_and_one_on_cpu():
 
 def test_default_tridiag_unroll_is_the_whole_column_up_to_the_limit():
     from mint.advection import TRIDIAG_FULL_UNROLL_MAX, default_tridiag_unroll
+
     if jax.default_backend() == "cpu":
         assert default_tridiag_unroll(35) == default_tridiag_unroll(500) == 1
     else:
@@ -95,11 +96,19 @@ def test_tridiagonal_solve_and_vertical_diffusion_unrolled_equal(unroll):
 
     nx, ny, nz, nt = 5, 4, 12, 3
     q = jnp.asarray(rng.uniform(1e-9, 1e-7, (nx, ny, nz, nt)))
-    met = DiffusionMet(dzq=jnp.asarray(rng.uniform(50, 800, (nx, ny, nz))),
-                       xzb=jnp.asarray(rng.uniform(0, 80, (nx, ny, nz))),
-                       den=jnp.asarray(rng.uniform(1e24, 2.5e25, (nx, ny, nz))))
-    f = lambda u: jax.jit(lambda qq: vertical_diffusion(qq, met, DT, tendency_dtype=jnp.float64,
-                                                       keep_from=3, unroll=u))(q)
+    met = DiffusionMet(
+        dzq=jnp.asarray(rng.uniform(50, 800, (nx, ny, nz))),
+        xzb=jnp.asarray(rng.uniform(0, 80, (nx, ny, nz))),
+        den=jnp.asarray(rng.uniform(1e24, 2.5e25, (nx, ny, nz))),
+    )
+
+    def f(u):
+        return jax.jit(
+            lambda qq: vertical_diffusion(
+                qq, met, DT, tendency_dtype=jnp.float64, keep_from=3, unroll=u
+            )
+        )(q)
+
     (t1, m1), (t2, m2) = f(1), f(unroll)
     # the tendency is a difference of nearly equal mixing ratios, so bound it in absolute
     # terms: its change over the step relative to the mixing ratio itself (float32 solve)
@@ -110,7 +119,10 @@ def test_tridiagonal_solve_and_vertical_diffusion_unrolled_equal(unroll):
 @pytest.mark.parametrize("unroll", [2, 4])
 def test_whole_step_unrolled_equal(unroll):
     grid, met, q, topk = case()
-    run = lambda u: jax.jit(lambda qq: mint.mint(qq, met, grid, DT, topk=topk, unroll=u))(q)
+
+    def run(u):
+        return jax.jit(lambda qq: mint.mint(qq, met, grid, DT, topk=topk, unroll=u))(q)
+
     a, _ = run(1)
     b, _ = run(unroll)
     assert _rel(b, a) < 5e-6

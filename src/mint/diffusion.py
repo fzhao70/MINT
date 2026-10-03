@@ -129,8 +129,7 @@ def tri_solve(above, below, diag, rhs, *, unroll=None):
     unroll = default_tridiag_unroll(n) if unroll is None else unroll
     if above.shape[0] != n - 1 or below.shape[0] != n - 1:
         raise ValueError(
-            f"above/below must have length n-1 = {n - 1}, got "
-            f"{above.shape[0]}/{below.shape[0]}"
+            f"above/below must have length n-1 = {n - 1}, got {above.shape[0]}/{below.shape[0]}"
         )
 
     def eliminate(carry, i):
@@ -155,8 +154,18 @@ def tri_solve(above, below, diag, rhs, *, unroll=None):
     return jnp.concatenate([x_rest, x_last[None]], axis=0)
 
 
-def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
-                   conserve_mass=None, keep_from=0, unroll=None):
+def diffuse_column(
+    cinit,
+    layerh,
+    kz,
+    dt,
+    nstep=NSTEP_REAM,
+    *,
+    dtype=None,
+    conserve_mass=None,
+    keep_from=0,
+    unroll=None,
+):
     """Backward-Euler Kz diffusion of a column, REAM's ``TDIFFU_1D``.
 
     Parameters
@@ -251,8 +260,11 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
     # On by default whenever the solve is not float64; in float64 the operator
     # already conserves to 6e-16 and the rescale would be a gratuitous
     # deviation from REAM, so it stays off there.
-    fix_mass = (jnp.dtype(work) != jnp.dtype(jnp.float64)) if conserve_mass is None \
+    fix_mass = (
+        (jnp.dtype(work) != jnp.dtype(jnp.float64))
+        if conserve_mass is None
         else bool(conserve_mass)
+    )
     # The STATE dtype is whatever the caller handed in; only the solve runs in
     # `work`. Keeping them separate is what makes the mass rescale effective --
     # see the note on `conserve_mass`.
@@ -296,8 +308,11 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
         # Exchange into the kept layers across the interface above layer kf,
         # per sub-cycle: h[kf]*a_up[kf]*(C[kf-1] - C[kf]) of the new solution,
         # with h*a_up = dt_sub*kz[kf-1]/delh[kf-1]. See `keep_from`.
-        coef = (jnp.asarray(dt, hi) / nstep) * jnp.asarray(kz_hi[kf - 1], hi) \
+        coef = (
+            (jnp.asarray(dt, hi) / nstep)
+            * jnp.asarray(kz_hi[kf - 1], hi)
             / ((hj[kf] + hj[kf - 1]) / 2.0)
+        )
         exchange = jnp.zeros(cinit.shape[1:], hi)
 
     # When the solve is narrower than the state, its result is used as an
@@ -322,8 +337,7 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
         rhs = tri_solve(above, below, diag, rhs, unroll=unroll)
         if kf > 0:
             # layer k sits at n-1-k in the flipped solution
-            exchange = exchange + coef * (widen(rhs[n - kf], kf - 1)
-                                          - widen(rhs[n - 1 - kf], kf))
+            exchange = exchange + coef * (widen(rhs[n - kf], kf - 1) - widen(rhs[n - 1 - kf], kf))
     sol = rhs[::-1]
     if split:
         cfinal = jnp.asarray(cinit, state) + jnp.asarray(sol - cinit_w, state)
@@ -350,8 +364,18 @@ def diffuse_column(cinit, layerh, kz, dt, nstep=NSTEP_REAM, *, dtype=None,
     return cfinal, rel
 
 
-def vertical_diffusion(q, met, dt, *, nstep=NSTEP_REAM, tendency_dtype=None,
-                       dtype=None, conserve_mass=None, keep_from=0, unroll=None):
+def vertical_diffusion(
+    q,
+    met,
+    dt,
+    *,
+    nstep=NSTEP_REAM,
+    tendency_dtype=None,
+    dtype=None,
+    conserve_mass=None,
+    keep_from=0,
+    unroll=None,
+):
     """REAM's ``TDIFFU_ZYZ``: the Kz diffusion tendency for every column.
 
     Parameters
@@ -417,9 +441,17 @@ def vertical_diffusion(q, met, dt, *, nstep=NSTEP_REAM, tendency_dtype=None,
     layerh = jnp.moveaxis(dzq, 2, 0)[..., None]
     kz = jnp.moveaxis(xzb, 2, 0)[..., None]
 
-    cfinal, rel = diffuse_column(mr0 * den_k, layerh, kz, dt, nstep, dtype=work,
-                                 conserve_mass=conserve_mass, keep_from=keep_from,
-                                 unroll=unroll)
+    cfinal, rel = diffuse_column(
+        mr0 * den_k,
+        layerh,
+        kz,
+        dt,
+        nstep,
+        dtype=work,
+        conserve_mass=conserve_mass,
+        keep_from=keep_from,
+        unroll=unroll,
+    )
     mr1 = cfinal / den_k
 
     tendency = (mr1 - mr0) / jnp.asarray(dt, hi)

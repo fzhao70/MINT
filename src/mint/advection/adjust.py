@@ -58,14 +58,20 @@ def _face_flux(wind, dp, xmsf, dx, axis, area_weighted=True):
     ``area_weighted``: the Walcek kernel's flux ``u*dp_donor*DX0_donor``
     (mb m^2/s), which a cell turns into a pressure tendency by dividing by its
     own area ``DX0**2``. Otherwise REAM's ``UFLUX = DP*UB*XMSF/DX`` (mb/s),
-    already a per-cell tendency. See :mod:`.pressure` for why they differ."""
+    already a per-cell tendency. See :mod:`.pressure` for why they differ.
+    """
     n = dp.shape[axis]
-    take = lambda a, lo, hi: jnp.take(a, jnp.arange(lo, hi), axis=axis)
+
+    def take(a, lo, hi):
+        return jnp.take(a, jnp.arange(lo, hi), axis=axis)
+
     w = take(wind, 1, n)
     m = xmsf[:, :, None]
     lo_dp, hi_dp = take(dp, 0, n - 1), take(dp, 1, n)
-    lo_m, hi_m = take(jnp.broadcast_to(m, dp.shape), 0, n - 1), \
-        take(jnp.broadcast_to(m, dp.shape), 1, n)
+    lo_m, hi_m = (
+        take(jnp.broadcast_to(m, dp.shape), 0, n - 1),
+        take(jnp.broadcast_to(m, dp.shape), 1, n),
+    )
     # strict test, as the C and the pressure pre-update: u > 0 takes cell f-1
     if area_weighted:
         return jnp.where(w > 0, lo_dp / lo_m, hi_dp / hi_m) * w * dx
@@ -74,16 +80,22 @@ def _face_flux(wind, dp, xmsf, dx, axis, area_weighted=True):
 
 def _to_wind(flux, dp, xmsf, dx, axis, area_weighted=True):
     """Invert :func:`_face_flux` with the upwind cell chosen by the sign of
-    the *new* flux, as ``ADJUV`` does (``UB = FLUX*DX/(PL*MSF)``)."""
+    the *new* flux, as ``ADJUV`` does (``UB = FLUX*DX/(PL*MSF)``).
+    """
     n = dp.shape[axis]
-    take = lambda a, lo, hi: jnp.take(a, jnp.arange(lo, hi), axis=axis)
+
+    def take(a, lo, hi):
+        return jnp.take(a, jnp.arange(lo, hi), axis=axis)
+
     m = jnp.broadcast_to(xmsf[:, :, None], dp.shape)
     if area_weighted:
-        denom = jnp.where(flux > 0, take(dp, 0, n - 1) / take(m, 0, n - 1),
-                          take(dp, 1, n) / take(m, 1, n))
+        denom = jnp.where(
+            flux > 0, take(dp, 0, n - 1) / take(m, 0, n - 1), take(dp, 1, n) / take(m, 1, n)
+        )
         return flux / (denom * dx)
-    denom = jnp.where(flux > 0, take(dp, 0, n - 1) * take(m, 0, n - 1),
-                      take(dp, 1, n) * take(m, 1, n))
+    denom = jnp.where(
+        flux > 0, take(dp, 0, n - 1) * take(m, 0, n - 1), take(dp, 1, n) * take(m, 1, n)
+    )
     return flux * dx / denom
 
 
@@ -100,15 +112,15 @@ def _sweep_out(flux, ptend, axis):
     """
     n = flux.shape[axis] + 1
     c = (n + 1) // 2 - 1
-    pt = jnp.moveaxis(ptend, axis, 0)       # interior cells 1..n-2 -> rows 0..n-3
-    fl = jnp.moveaxis(flux, axis, 0)        # faces 1..n-1 -> rows 0..n-2
-    west = pt[: c - 1]                       # cells 1..c-1
-    east = pt[c - 1:]                        # cells c..n-2
+    pt = jnp.moveaxis(ptend, axis, 0)  # interior cells 1..n-2 -> rows 0..n-3
+    fl = jnp.moveaxis(flux, axis, 0)  # faces 1..n-1 -> rows 0..n-2
+    west = pt[: c - 1]  # cells 1..c-1
+    east = pt[c - 1 :]  # cells c..n-2
     # cells 1..c-1 correct faces 1..c-1 (rows 0..c-2): reverse cumulative sum
     d_west = jnp.flip(jnp.cumsum(jnp.flip(west, 0), 0), 0)
     # cells c..n-2 correct faces c+1..n-1 (rows c..n-2): minus cumulative sum
     d_east = -jnp.cumsum(east, 0)
-    zero = jnp.zeros_like(fl[:1])           # face c (row c-1) unchanged
+    zero = jnp.zeros_like(fl[:1])  # face c (row c-1) unchanged
     delta = jnp.concatenate([d_west, zero, d_east], axis=0)
     return jnp.moveaxis(fl + delta, 0, axis)
 
@@ -148,7 +160,10 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     ``xmsf``.
     """
     nx, ny, nz = grid.shape
-    f64 = lambda a: jnp.asarray(a, jnp.float64)
+
+    def f64(a):
+        return jnp.asarray(a, jnp.float64)
+
     ub, vb, dp = f64(met.ub), f64(met.vb), f64(met.dp)
     psb, xmsf = f64(met.psb), f64(met.xmsf)
     dx = grid.dx
@@ -161,21 +176,32 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     area = ((dx / xmsf[xs, ys]) ** 2)[:, :, None] if aw else 1.0
 
     # (1) original fluxes and each interior column's residual (intrdat.cpp:180-231)
-    uflux = _face_flux(ub, dp, xmsf, dx, 0, aw)        # (nx-1, ny, nz)
-    vflux = _face_flux(vb, dp, xmsf, dx, 1, aw)        # (nx, ny-1, nz)
-    conv = ((uflux[:-1, ys] - uflux[1:, ys]) + (vflux[xs, :-1] - vflux[xs, 1:])) / area  # (nx-2, ny-2, nz)
-    pdiff = jnp.sum(dpdt[xs, ys] - conv, axis=2)       # (nx-2, ny-2)
+    uflux = _face_flux(ub, dp, xmsf, dx, 0, aw)  # (nx-1, ny, nz)
+    vflux = _face_flux(vb, dp, xmsf, dx, 1, aw)  # (nx, ny-1, nz)
+    conv = (
+        (uflux[:-1, ys] - uflux[1:, ys]) + (vflux[xs, :-1] - vflux[xs, 1:])
+    ) / area  # (nx-2, ny-2, nz)
+    pdiff = jnp.sum(dpdt[xs, ys] - conv, axis=2)  # (nx-2, ny-2)
     # A residual at round-off level is no residual: without this, a met that is
     # already consistent comes back with ~1e-17 m/s on faces that were exactly
     # still, and a float32 sweep's end-face flux is exact only at a face whose
     # wind is exactly zero (walcek_h._still_ends). So consistent input passes
     # through with its still faces still exactly still.
-    scale = jnp.sum(jnp.abs(dpdt[xs, ys]) + (jnp.abs(uflux[:-1, ys]) + jnp.abs(uflux[1:, ys])
-                    + jnp.abs(vflux[xs, :-1]) + jnp.abs(vflux[xs, 1:])) / area, axis=2)
+    scale = jnp.sum(
+        jnp.abs(dpdt[xs, ys])
+        + (
+            jnp.abs(uflux[:-1, ys])
+            + jnp.abs(uflux[1:, ys])
+            + jnp.abs(vflux[xs, :-1])
+            + jnp.abs(vflux[xs, 1:])
+        )
+        / area,
+        axis=2,
+    )
     pdiff = jnp.where(jnp.abs(pdiff) <= 64 * jnp.finfo(jnp.float64).eps * scale, 0.0, pdiff)
     dsig = dp[xs, ys] / jnp.sum(dp[xs, ys], axis=2, keepdims=True)
-    ptend = 0.5 * pdiff[:, :, None] * dsig             # UVRATIO = 0.5
-    ptend = ptend * area                               # back to face-flux units
+    ptend = 0.5 * pdiff[:, :, None] * dsig  # UVRATIO = 0.5
+    ptend = ptend * area  # back to face-flux units
 
     # (2) adjust u on interior rows, v on interior columns (intrdat.cpp:250-395)
     uflux = uflux.at[:, ys].set(_sweep_out(uflux[:, ys], ptend, 0))
@@ -189,11 +215,19 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     vflux = _face_flux(vb, dp, xmsf, dx, 1, aw)
     hdivg = ((uflux[:-1, ys] - uflux[1:, ys]) + (vflux[xs, :-1] - vflux[xs, 1:])) / area
     step = (dpdt[xs, ys] - hdivg) / psb[xs, ys, None]  # WB(K+1) - WB(K)
-    faces = jnp.cumsum(step, axis=2)                   # WB at faces 1..nz
+    faces = jnp.cumsum(step, axis=2)  # WB at faces 1..nz
     # Same rule as for PDIFF: a vertical flux at round-off level of the fluxes
     # it was integrated from is zero, so a face that should be still is.
-    size = jnp.abs(dpdt[xs, ys]) + (jnp.abs(uflux[:-1, ys]) + jnp.abs(uflux[1:, ys])
-                                     + jnp.abs(vflux[xs, :-1]) + jnp.abs(vflux[xs, 1:])) / area
+    size = (
+        jnp.abs(dpdt[xs, ys])
+        + (
+            jnp.abs(uflux[:-1, ys])
+            + jnp.abs(uflux[1:, ys])
+            + jnp.abs(vflux[xs, :-1])
+            + jnp.abs(vflux[xs, 1:])
+        )
+        / area
+    )
     tol = 64 * jnp.finfo(jnp.float64).eps * jnp.cumsum(size, axis=2)
     faces = jnp.where(jnp.abs(faces * psb[xs, ys, None]) <= tol, 0.0, faces)
     wb_in = jnp.concatenate([jnp.zeros_like(faces[:, :, :1]), faces[:, :, :-1]], axis=2)
@@ -212,12 +246,14 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
 # ``grid`` (a frozen, identity-hashed :class:`chem_grid.Grid`),
 # ``return_residual`` and ``area_weighted`` are static.
 _adjust_winds_jit = jax.jit(
-    _adjust_winds_impl, static_argnames=("grid", "return_residual", "area_weighted"))
+    _adjust_winds_impl, static_argnames=("grid", "return_residual", "area_weighted")
+)
 
 
 def adjust_winds(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
-    return _adjust_winds_jit(met, grid, dpdt, return_residual=return_residual,
-                             area_weighted=area_weighted)
+    return _adjust_winds_jit(
+        met, grid, dpdt, return_residual=return_residual, area_weighted=area_weighted
+    )
 
 
 adjust_winds.__doc__ = _adjust_winds_impl.__doc__

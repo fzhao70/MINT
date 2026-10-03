@@ -30,7 +30,10 @@ def uniform_met(nx, ny, nz, *, u=0.0, v=0.0, w=0.0, dtype=np.float32):
     ``DP`` unchanged, so ``PS0 == PS1`` on every sweep -- the only setting in
     which exact conservation is a meaningful thing to ask for (the README's scheme summary).
     """
-    f = lambda *s, val: np.full(s, val, dtype)
+
+    def f(*s, val):
+        return np.full(s, val, dtype)
+
     return AdvectionMet(
         ub=f(nx + 1, ny, nz, val=u),
         vb=f(nx, ny + 1, nz, val=v),
@@ -76,7 +79,8 @@ def interior_mass(q, ps, grid, t=0, mw=1.0):
 
 def test_zero_wind_is_an_exact_noop():
     """No wind, constant thickness: every sweep must be the identity, and
-    ``ALPHA`` must come out exactly 1 in all three directions."""
+    ``ALPHA`` must come out exactly 1 in all three directions.
+    """
     nx, ny, nz, nt = 9, 8, 7, 2
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -166,7 +170,8 @@ def test_no_new_extrema_beyond_the_alpha_rescale():
     values, so the only way the global range can grow is the ``ALPHA``
     rescale. Assert exactly that, rather than plain boundedness, because
     ``ALPHA`` genuinely can and does push values outside the original range
-    (the README's scheme summary)."""
+    (the README's scheme summary).
+    """
     nx, ny, nz, nt = 11, 10, 9, 1
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -185,7 +190,8 @@ def test_no_new_extrema_beyond_the_alpha_rescale():
 def test_tracers_are_independent():
     """Several tracers in one call must equal the same tracers run alone.
     The met fields are shared, so this checks the tracer axis is genuinely a
-    batch axis and nothing leaks across it."""
+    batch axis and nothing leaks across it.
+    """
     nx, ny, nz = 9, 8, 7
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -206,15 +212,19 @@ def test_tracers_are_independent():
         # ALPHA moves the whole line, and three sweeps compound it. Real
         # cross-tracer leakage would be O(1), so this still bites.
         np.testing.assert_allclose(
-            np.asarray(together)[..., t], np.asarray(alone)[..., 0],
-            rtol=2e-6, atol=0.0, err_msg=f"tracer {t}",
+            np.asarray(together)[..., t],
+            np.asarray(alone)[..., 0],
+            rtol=2e-6,
+            atol=0.0,
+            err_msg=f"tracer {t}",
         )
 
 
 def test_mw_ratio_cancels_in_alpha_but_scales_the_fluxes():
     """``FMWL`` appears in ``CMS0``, ``CMS1`` and the boundary fluxes, so it
     cancels out of ``ALPHA`` and cannot affect ``q`` -- but it does scale the
-    reported fluxes linearly (the README's Deviations section)."""
+    reported fluxes linearly (the README's Deviations section).
+    """
     nx, ny, nz = 9, 8, 7
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -231,7 +241,8 @@ def test_mw_ratio_cancels_in_alpha_but_scales_the_fluxes():
 
 def test_ifhadv_false_leaves_only_vertical_transport():
     """C ``IFHADV`` gates the two horizontal updates but not the vertical one
-    (``advection.cpp:602,652,727``)."""
+    (``advection.cpp:602,652,727``).
+    """
     nx, ny, nz = 9, 8, 7
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -249,7 +260,8 @@ def test_ifhadv_false_leaves_only_vertical_transport():
 def test_topk_holds_the_upper_layers_out_of_horizontal_transport():
     """When ``topk > 1``, layers ``1..topk-1`` get vertical advection but no
     horizontal advection -- REAM's own asymmetry, since the horizontal sweeps
-    run ``K = TOPK+1..KX`` while the vertical runs ``K = 2..KX``."""
+    run ``K = TOPK+1..KX`` while the vertical runs ``K = 2..KX``.
+    """
     nx, ny, nz = 9, 8, 8
     topk = 3
     grid = Grid(nx, ny, nz, dx=DX)
@@ -289,7 +301,8 @@ def test_jit_matches_eager_for_a_single_sweep():
     """With only one direction active there is no sweep-to-sweep cascade, so
     ``jit`` and eager agree to a few float64 ulp. They are not bit-identical:
     eager dispatches each op separately while ``jit`` fuses the scan body, and
-    the ``optimization_barrier`` in ``mass_change`` interacts with that."""
+    the ``optimization_barrier`` in ``mass_change`` interacts with that.
+    """
     grid, met, q, topk = _float64_cone_case(v=0.0, w=0.0)
     # dtype=float64 explicitly: the library default runs the sweeps in float32
     # (the README's Precision section), and this test is about jit-vs-eager determinism, which
@@ -318,11 +331,14 @@ def test_imxmn_ties_amplify_round_off_across_sweeps():
     treats the classification as constant, which is the correct subgradient but
     means it carries no information about that term.
     """
+
     # a cone on a flat background: the background cells are all exact ties.
     # float64 sweeps throughout, so the only perturbation is jit-vs-eager
     # round-off -- which is the point of the test.
     def run(qq, met, grid, jit):
-        f = (lambda x: advect3d(x, met, grid, DT, topk=topk, dtype=jnp.float64)[0])
+        def f(x):
+            return advect3d(x, met, grid, DT, topk=topk, dtype=jnp.float64)[0]
+
         return np.asarray((jax.jit(f) if jit else f)(qq))
 
     grid, met, q, topk = _float64_cone_case(v=0.0, w=0.0)
@@ -356,7 +372,8 @@ def test_reverse_mode_works_through_the_driver():
 def test_zero_mass_line_does_not_produce_nan():
     """A tracer that is identically zero on some line makes ``CMS1`` zero, so
     REAM's unguarded ``ALPHA`` division would be 0/0. See
-    ``advect3d._alpha``: the guard returns 1 and keeps gradients finite."""
+    ``advect3d._alpha``: the guard returns 1 and keeps gradients finite.
+    """
     nx, ny, nz, nt = 9, 8, 7, 1
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -428,8 +445,7 @@ def test_blob_moves_downwind(axis, wind, sign):
 
     moved = c1 - c0
     assert np.sign(moved) == sign, (
-        f"{axis}-wind {wind:+g} moved the centroid {moved:+.4f} cells; "
-        f"expected sign {sign:+d}"
+        f"{axis}-wind {wind:+g} moved the centroid {moved:+.4f} cells; expected sign {sign:+d}"
     )
     assert abs(moved) > 0.05, f"centroid barely moved ({moved:+.4f} cells)"
 
@@ -437,7 +453,8 @@ def test_blob_moves_downwind(axis, wind, sign):
 def test_horizontal_translation_speed_is_right():
     """Beyond direction: the displacement must match ``u*dt/dx`` per step.
     A factor-of-two error in the Courant number, or ``dx`` vs ``dx/xmsf``
-    confusion, would show up here and nowhere else in the suite."""
+    confusion, would show up here and nowhere else in the suite.
+    """
     nx, ny, nz, nt = 21, 9, 7, 1
     topk = 1
     grid = Grid(nx, ny, nz, dx=DX)
@@ -535,7 +552,8 @@ def test_fluxes_off_changes_nothing_but_the_flux_fields():
     np.testing.assert_array_equal(np.asarray(off_q), np.asarray(on_q))
     for name in ("em", "tf", "alpha_max", "tpsz"):
         np.testing.assert_array_equal(
-            np.asarray(getattr(off_d, name)), np.asarray(getattr(on_d, name)),
+            np.asarray(getattr(off_d, name)),
+            np.asarray(getattr(on_d, name)),
             err_msg=name,
         )
     assert off_d.xflux is None and off_d.yflux is None and off_d.zflux is None
@@ -544,27 +562,28 @@ def test_fluxes_off_changes_nothing_but_the_flux_fields():
 @pytest.mark.parametrize("kind", ["h", "v"])
 def test_kernel_boundary_fluxes_match_the_full_array(kind):
     """The pair returned by ``return_flux=False`` must equal the first and last
-    entries of the full array, which is what ``ALPHA`` reads."""
+    entries of the full array, which is what ``ALPHA`` reads.
+    """
     from mint import advect1d, vadvct
 
     n, b = 24, 5
     rng = np.random.default_rng(11)
-    f32 = lambda *s: rng.random(s).astype(np.float32)
+
+    def f32(*s):
+        return rng.random(s).astype(np.float32)
+
     q = (0.5 + f32(n, b)).astype(np.float32)
     wind = ((f32(n + 1, b) - 0.5) * 20).astype(np.float32)
     ps0 = (18 + 4 * f32(n, b)).astype(np.float32)
     ps1 = (ps0 * (1 + 1e-3 * (f32(n, b) - 0.5))).astype(np.float32)
-    geom = (np.full((n, b), DX) if kind == "h" else np.full((n, b), 0.02)).astype(
-        np.float32
-    )
+    geom = (np.full((n, b), DX) if kind == "h" else np.full((n, b), 0.02)).astype(np.float32)
     if kind == "v":
         wind = (wind * 3e-5 / 20).astype(np.float32)
         wind[-1] = 0.0
     kernel = advect1d if kind == "h" else vadvct
 
     _, _, full = kernel(q, wind, geom, ps0, ps1, ps0, np.float32(DT))
-    _, _, pair = kernel(q, wind, geom, ps0, ps1, ps0, np.float32(DT),
-                        return_flux=False)
+    _, _, pair = kernel(q, wind, geom, ps0, ps1, ps0, np.float32(DT), return_flux=False)
     last = n - 1 if kind == "v" else n - 2
     np.testing.assert_array_equal(np.asarray(pair[0]), np.asarray(full[0]))
     np.testing.assert_array_equal(np.asarray(pair[1]), np.asarray(full[last]))
@@ -594,9 +613,7 @@ def test_split_precision_makes_alpha_conserve_exactly():
         # jit rather than run eagerly: eager mode compiles a few hundred
         # separate kernels per call, and the suite's cumulative in-process
         # compilation cache is large enough to matter.
-        step = jax.jit(
-            lambda qq: advect3d(qq, met, grid, DT, topk=topk, fluxes=False, dtype=dtype)
-        )
+        step = jax.jit(lambda qq: advect3d(qq, met, grid, DT, topk=topk, fluxes=False, dtype=dtype))
         qq, total = q, 0.0
         for _ in range(10):
             qq, d = step(qq)
@@ -605,8 +622,8 @@ def test_split_precision_makes_alpha_conserve_exactly():
         m1 = float(np.sum(np.asarray(qq, np.float64)[1:-1, 1:-1, 1:]))
         return abs(m1 - m0 - total / (mint.grid.p2m(grid.dx) * DP0)) / m0, qq
 
-    d_split, q_split = drift(jnp.float32)   # the library default
-    d_full, q_full = drift(jnp.float64)     # float64 state and float64 sweeps
+    d_split, q_split = drift(jnp.float32)  # the library default
+    d_full, q_full = drift(jnp.float64)  # float64 state and float64 sweeps
     assert d_split < 1e-12, f"split-precision drift {d_split:.2e}"
     assert d_full < 1e-12, f"float64 drift {d_full:.2e}"
 
@@ -643,7 +660,8 @@ def test_nsub_vertical_one_is_the_single_sweep():
 def test_nsub_vertical_keeps_a_constant_field_and_the_mass_budget():
     """Splitting the vertical sweep must not cost either exactness property: a constant
     field stays constant, and ``mass(tpsz, q_final) == mass(dp, q_initial) + sum(tf)`` with
-    ``tf[2]`` now the sum over the vertical sweeps."""
+    ``tf[2]`` now the sum over the vertical sweeps.
+    """
     nx, ny, nz, nt = 11, 10, 9, 2
     grid = Grid(nx, ny, nz, dx=DX)
     met = uniform_met(nx, ny, nz, u=9.0, v=-5.0, w=1.0e-5)
@@ -664,27 +682,35 @@ def test_nsub_vertical_keeps_a_constant_field_and_the_mass_budget():
 def test_nsub_vertical_keeps_a_constant_field_when_the_pressure_moves():
     """With divergent winds the layer pressure changes during the step, and the vertical
     sweeps see it in ``nsub_vertical`` equal parts. Winds built by ``adjust_winds`` are
-    mass-consistent, so a constant field must still come out constant."""
+    mass-consistent, so a constant field must still come out constant.
+    """
     nx, ny, nz, nt = 12, 11, 8, 1
     grid = Grid(nx, ny, nz, dx=DX)
     rng = np.random.default_rng(3)
     raw = AdvectionMet(
-        ub=(rng.random((nx + 1, ny, nz)) - 0.5) * 30, vb=(rng.random((nx, ny + 1, nz)) - 0.5) * 30,
-        wb=np.zeros((nx, ny, nz)), dp=18 + 4 * rng.random((nx, ny, nz)),
-        psb=np.zeros((nx, ny)), xmsf=0.95 + 0.1 * rng.random((nx, ny)))
+        ub=(rng.random((nx + 1, ny, nz)) - 0.5) * 30,
+        vb=(rng.random((nx, ny + 1, nz)) - 0.5) * 30,
+        wb=np.zeros((nx, ny, nz)),
+        dp=18 + 4 * rng.random((nx, ny, nz)),
+        psb=np.zeros((nx, ny)),
+        xmsf=0.95 + 0.1 * rng.random((nx, ny)),
+    )
     raw = raw._replace(psb=raw.dp.sum(-1))
     met = mint.adjust_winds(raw, grid)
     flat = np.full((nx, ny, nz, nt), 1.7)
     for nv in (1, 2, 4):
         out, _ = advect3d(flat, met, grid, DT, topk=1, nsub_vertical=nv, dtype=jnp.float64)
-        np.testing.assert_allclose(np.asarray(out)[1:-1, 1:-1], 1.7, rtol=1e-9, err_msg=f"nsub_vertical={nv}")
+        np.testing.assert_allclose(
+            np.asarray(out)[1:-1, 1:-1], 1.7, rtol=1e-9, err_msg=f"nsub_vertical={nv}"
+        )
 
 
 def test_nsub_vertical_handles_a_vertical_courant_number_above_one():
     """The case it exists for: a vertical wind that crosses more than one layer per step.
     Two sweeps bring every sweep's Courant number under one, the field stays inside its
     range (up to ``ALPHA``), and the blob moves as far as it does with the whole step
-    halved."""
+    halved.
+    """
     nx, ny, nz, nt = 9, 8, 12, 1
     grid = Grid(nx, ny, nz, dx=DX)
     w = 1.3 * (DP0 / PSB0) / DT  # Courant number 1.3 at dt

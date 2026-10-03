@@ -32,13 +32,13 @@ import os
 
 import jax
 import jax.numpy as jnp
+import mass_conservation as mc
 import numpy as np
 from jax import lax
 
 import mint
-import mass_conservation as mc
 
-BIAS = -2.0e-6        # s^-1, extra subsidence (sigma velocity; negative = downward)
+BIAS = -2.0e-6  # s^-1, extra subsidence (sigma velocity; negative = downward)
 OUT = mc.OUT
 
 
@@ -46,27 +46,36 @@ def mets():
     grid, met, dp = mc.build(False)
     adv = met.advection
     wb = np.asarray(adv.wb).copy()
-    wb[1:-1, 1:-1, mc.TOPK + 1:] += BIAS     # below the held layer's face
+    wb[1:-1, 1:-1, mc.TOPK + 1 :] += BIAS  # below the held layer's face
     biased = adv._replace(wb=jnp.asarray(wb))
     adjusted = mint.adjust_winds(biased, grid)
-    return grid, dp, {
-        "consistent": met,
-        "biased w": met._replace(advection=biased),
-        "adjusted (adjust_winds)": met._replace(advection=adjusted),
-    }
+    return (
+        grid,
+        dp,
+        {
+            "consistent": met,
+            "biased w": met._replace(advection=biased),
+            "adjusted (adjust_winds)": met._replace(advection=adjusted),
+        },
+    )
 
 
 def run(met, grid, dp, days):
     q = np.zeros((mc.NX, mc.NY, mc.NZ, 1))
     q[1:-1, 1:-1, 5, 0] = 1.0
-    w = jnp.asarray(dp[mc.TOPK:])[None, None, :, None]
-    mass = lambda q: (q[1:-1, 1:-1, mc.TOPK:] * w).sum()
-    sfc = lambda q: (q[1:-1, 1:-1, -1] * dp[-1]).sum()
+    w = jnp.asarray(dp[mc.TOPK :])[None, None, :, None]
+
+    def mass(q):
+        return (q[1:-1, 1:-1, mc.TOPK :] * w).sum()
+
+    def sfc(q):
+        return (q[1:-1, 1:-1, -1] * dp[-1]).sum()
 
     @jax.jit
     def day(q):
         def one(q, _):
             return mint.mint(q, met, grid, mc.DT, topk=mc.TOPK)[0], None
+
         q, _ = lax.scan(one, q, None, length=mc.STEPS_PER_DAY)
         return q, mass(q), sfc(q)
 
@@ -93,10 +102,14 @@ def main():
 
     res = {name: run(m, grid, dp, args.days) for name, m in cases.items()}
     rows = []
-    print(f"\n{'case':>24} " + " ".join(f"{'day ' + str(int(d)):>9}" for d in
-                                        res["consistent"][1::max(1, args.days // 5), 0]))
+    print(
+        f"\n{'case':>24} "
+        + " ".join(
+            f"{'day ' + str(int(d)):>9}" for d in res["consistent"][1 :: max(1, args.days // 5), 0]
+        )
+    )
     for name, h in res.items():
-        print(f"{name:>24} " + " ".join(f"{v:9.6f}" for v in h[1::max(1, args.days // 5), 1]))
+        print(f"{name:>24} " + " ".join(f"{v:9.6f}" for v in h[1 :: max(1, args.days // 5), 1]))
         for d, m, s in h:
             rows.append(dict(case=name, day=d, mass_rel=m, surface_share=s))
     with open(os.path.join(OUT, "ground_trap.csv"), "w", newline="") as fh:
@@ -108,27 +121,42 @@ def main():
 
 def plot(res):
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    colors = {"consistent": "#2a78d6", "biased w": "#eb6834",
-              "adjusted (adjust_winds)": "#1baf7a"}
+    colors = {"consistent": "#2a78d6", "biased w": "#eb6834", "adjusted (adjust_winds)": "#1baf7a"}
     markers = {"consistent": "o", "biased w": "s", "adjusted (adjust_winds)": "^"}
     fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.0), dpi=150)
     fig.patch.set_facecolor(mc.SURF)
     for name, h in res.items():
         # consistent and adjusted coincide: draw the first wide, underneath
         wide = name == "consistent"
-        kw = dict(color=colors[name], marker=markers[name], markersize=8 if wide else 5,
-                  linewidth=5.0 if wide else 1.8, markeredgecolor=mc.SURF,
-                  markevery=max(1, len(h) // 10), label=name, zorder=1 if wide else 3)
+        kw = dict(
+            color=colors[name],
+            marker=markers[name],
+            markersize=8 if wide else 5,
+            linewidth=5.0 if wide else 1.8,
+            markeredgecolor=mc.SURF,
+            markevery=max(1, len(h) // 10),
+            label=name,
+            zorder=1 if wide else 3,
+        )
         axes[0].plot(h[:, 0], h[:, 1], **kw)
         axes[1].plot(h[:, 0], h[:, 2], **kw)
-        axes[0].annotate(f"{h[-1, 1]:.3f}", (h[-1, 0], h[-1, 1]), xytext=(5, 0),
-                         textcoords="offset points", va="center", fontsize=8, color=mc.INK2)
+        axes[0].annotate(
+            f"{h[-1, 1]:.3f}",
+            (h[-1, 0], h[-1, 1]),
+            xytext=(5, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=8,
+            color=mc.INK2,
+        )
     axes[0].set_ylabel("tracer mass / initial", fontsize=9.5, color=mc.INK)
-    axes[0].set_title("(a) Domain tracer mass (closed domain: exact = 1)", fontsize=10,
-                      loc="left", color=mc.INK)
+    axes[0].set_title(
+        "(a) Domain tracer mass (closed domain: exact = 1)", fontsize=10, loc="left", color=mc.INK
+    )
     axes[1].set_ylabel("share of tracer in the surface layer", fontsize=9.5, color=mc.INK)
     axes[1].set_title("(b) Tracer reaching the ground", fontsize=10, loc="left", color=mc.INK)
     for ax in axes:
@@ -137,12 +165,24 @@ def plot(res):
         mc._style(ax)
     axes[0].set_xlim(0, res["consistent"][-1, 0] * 1.12)
     axes[1].legend(frameon=False, fontsize=8.5, loc="center right", labelcolor=mc.INK)
-    axes[0].annotate("consistent and adjusted coincide", (res["consistent"][-1, 0] * 0.5, 1.0),
-                     xytext=(0, -14), textcoords="offset points", ha="center", fontsize=8,
-                     color=mc.INK2)
-    fig.text(0.01, 0.005, f"Biased w: consistent flow + {BIAS:g} s^-1 subsidence with no "
-             "balancing horizontal divergence. Full mint step, default precision. "
-             "benchmarks/ground_trap.py", fontsize=7.5, color=mc.INK2)
+    axes[0].annotate(
+        "consistent and adjusted coincide",
+        (res["consistent"][-1, 0] * 0.5, 1.0),
+        xytext=(0, -14),
+        textcoords="offset points",
+        ha="center",
+        fontsize=8,
+        color=mc.INK2,
+    )
+    fig.text(
+        0.01,
+        0.005,
+        f"Biased w: consistent flow + {BIAS:g} s^-1 subsidence with no "
+        "balancing horizontal divergence. Full mint step, default precision. "
+        "benchmarks/ground_trap.py",
+        fontsize=7.5,
+        color=mc.INK2,
+    )
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     path = os.path.join(OUT, "ground_trap.png")
     fig.savefig(path, facecolor=mc.SURF)

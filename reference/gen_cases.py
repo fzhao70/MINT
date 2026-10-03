@@ -4,6 +4,7 @@ Writes cases.npz with, per case, the exact float32 inputs and the C++ kernel's
 outputs (q_new, EM, flux). The JAX kernels are asserted against this.
 Fixed seed: the corpus must be reproducible and diffable.
 """
+
 import os
 import subprocess
 
@@ -19,10 +20,11 @@ def run(mode, dt, u, dx0, ps0, ps1, xps, q):
     n = len(q)
     toks = [f"{mode} {n} {dt!r}"]
     toks += [f"{v:.17g}" for a in (u, dx0, ps0, ps1, xps, q) for v in a]
-    out = subprocess.run([EXE], input="\n".join(toks), capture_output=True,
-                         text=True, check=True).stdout.split()
+    out = subprocess.run(
+        [EXE], input="\n".join(toks), capture_output=True, text=True, check=True
+    ).stdout.split()
     v = np.array([float(x) for x in out], dtype=np.float64)
-    return v[:n], v[n], v[n + 1:2 * n + 1]
+    return v[:n], v[n], v[n + 1 : 2 * n + 1]
 
 
 def wind_fields(n, rng):
@@ -32,8 +34,8 @@ def wind_fields(n, rng):
         "uniform_pos": np.full(n + 1, 10.0),
         "uniform_neg": np.full(n + 1, -10.0),
         "zero": np.zeros(n + 1),
-        "divergent": np.where(half, -12.0, 12.0),     # outflow both faces at centre
-        "convergent": np.where(half, 12.0, -12.0),    # inflow both faces -> EM != 0
+        "divergent": np.where(half, -12.0, 12.0),  # outflow both faces at centre
+        "convergent": np.where(half, 12.0, -12.0),  # inflow both faces -> EM != 0
         "sheared": 12.0 * np.sin(np.arange(n + 1) * 0.55),
         "max_courant": np.full(n + 1, 0.5 * DX / DT),  # COURAN = 0.5
         "random": rng.uniform(-20.0, 20.0, n + 1),
@@ -43,19 +45,19 @@ def wind_fields(n, rng):
 def tracer_fields(n, rng):
     """Concentration profiles: smooth, discontinuous, extremal, degenerate."""
     cone = np.zeros(n)
-    cone[n // 3:n // 3 + 8] = np.cos(np.linspace(-np.pi / 2, np.pi / 2, 8)) ** 2
+    cone[n // 3 : n // 3 + 8] = np.cos(np.linspace(-np.pi / 2, np.pi / 2, 8)) ** 2
     step = np.where(np.arange(n) < n // 2, 1.0, 0.1)
     spike = np.full(n, 0.1)
-    spike[n // 2] = 5.0                     # isolated local max -> IMXMN widening
+    spike[n // 2] = 5.0  # isolated local max -> IMXMN widening
     notch = np.full(n, 1.0)
-    notch[n // 2] = 1e-9                    # isolated local min
+    notch[n // 2] = 1e-9  # isolated local min
     return {
         "cone": cone,
         "smooth": 1.0 + 0.5 * np.sin(np.arange(n) * 0.7),
         "step": step,
         "spike": spike,
         "notch": notch,
-        "constant": np.full(n, 2.5),        # must be preserved exactly
+        "constant": np.full(n, 2.5),  # must be preserved exactly
         "zero": np.zeros(n),
         "sawtooth": np.abs(((np.arange(n) % 6) - 3) / 3.0) + 0.05,
         "random": rng.uniform(0.0, 3.0, n),
@@ -93,12 +95,13 @@ def main():
                 # zero-wind no-op is meaningful. "perturbed": ps1 != ps0, which
                 # exposes the limiter clipping the mass-conserving dilution
                 # (the README explains why ALPHA is needed).
-                for pname, ps1 in (("consistent", ps0.copy()),
-                                   ("perturbed", ps0 * rng.uniform(0.999, 1.001, n))):
+                for pname, ps1 in (
+                    ("consistent", ps0.copy()),
+                    ("perturbed", ps0 * rng.uniform(0.999, 1.001, n)),
+                ):
                     qn, em, flux = run(mode, DT, uu, dx0, ps0, ps1, xps, q)
                     key = f"{tag}__{wname}__{qname}__{pname}"
-                    cases[key + "__in"] = np.stack(
-                        [np.r_[uu[:n]], dx0, ps0, ps1, xps, q])
+                    cases[key + "__in"] = np.stack([np.r_[uu[:n]], dx0, ps0, ps1, xps, q])
                     cases[key + "__u_full"] = uu
                     cases[key + "__out"] = np.r_[qn, em, flux]
     out = os.path.join(HERE, "cases.npz")

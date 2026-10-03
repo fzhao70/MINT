@@ -43,9 +43,7 @@ def case(nx=13, ny=12, nz=9, nt=3, topk=3, seed=0, calm=False):
     if not calm:
         xzb[:, :, -4:] = rng.uniform(10, 120, (nx, ny, 4))
     den = np.broadcast_to(2.5e25 * np.geomspace(0.2, 1.0, nz), (nx, ny, nz)).copy()
-    met = mint.TransportMet(
-        advection=adv, diffusion=mint.DiffusionMet(dzq=dzq, xzb=xzb, den=den)
-    )
+    met = mint.TransportMet(advection=adv, diffusion=mint.DiffusionMet(dzq=dzq, xzb=xzb, den=den))
     grid = mint.Grid(nx, ny, nz, dx=DX)
     return grid, met, 0.5 + f((nx, ny, nz, nt)), topk
 
@@ -55,7 +53,8 @@ def case(nx=13, ny=12, nz=9, nt=3, topk=3, seed=0, calm=False):
 
 def test_matches_the_stages_composed_by_hand():
     """``mint`` must equal advect -> floor -> diffuse+apply, bit for bit, over
-    exactly REAM's ranges (``mint.cpp:369-410``)."""
+    exactly REAM's ranges (``mint.cpp:369-410``).
+    """
     grid, met, q0, topk = case()
     nz = grid.nz
     ka = slice(topk - 1, nz)  # C K = TOPK..KX
@@ -63,14 +62,12 @@ def test_matches_the_stages_composed_by_hand():
     got, _ = mint.mint(q0, met, grid, DT, topk=topk, restore_boundaries=False)
 
     q = jnp.maximum(jnp.asarray(q0), FLOOR_ENTRY)
-    q, _ = mint.advect3d(q, met.advection, grid, jnp.asarray(DT, q.dtype),
-                       topk=topk, fluxes=False)
-    q = q.at[:, :, ka, :].set(
-        jnp.where(q[:, :, ka, :] < 0, FLOOR_ADVECTED, q[:, :, ka, :])
-    )
+    q, _ = mint.advect3d(q, met.advection, grid, jnp.asarray(DT, q.dtype), topk=topk, fluxes=False)
+    q = q.at[:, :, ka, :].set(jnp.where(q[:, :, ka, :] < 0, FLOOR_ADVECTED, q[:, :, ka, :]))
     # The float32 solve's mass rescale is confined to the transported interior.
-    tend, _ = mint.vertical_diffusion(q, met.diffusion, jnp.asarray(DT, q.dtype),
-                                    tendency_dtype=q.dtype, keep_from=topk)
+    tend, _ = mint.vertical_diffusion(
+        q, met.diffusion, jnp.asarray(DT, q.dtype), tendency_dtype=q.dtype, keep_from=topk
+    )
     q = q.at[:, :, ka, :].set(q[:, :, ka, :] + tend[:, :, ka, :] * DT)
 
     np.testing.assert_array_equal(np.asarray(got), np.asarray(q))
@@ -88,8 +85,12 @@ def test_stage_switches():
 
     # with idifu off, mint is advection alone
     adv_only, _ = mint.advect3d(
-        jnp.maximum(jnp.asarray(q0), FLOOR_ENTRY), met.advection, grid,
-        jnp.asarray(DT), topk=topk, fluxes=False,
+        jnp.maximum(jnp.asarray(q0), FLOOR_ENTRY),
+        met.advection,
+        grid,
+        jnp.asarray(DT),
+        topk=topk,
+        fluxes=False,
     )
     ka = slice(topk - 1, grid.nz)
     adv_only = adv_only.at[:, :, ka, :].set(
@@ -105,7 +106,8 @@ def test_boundaries_are_saved_and_restored():
     """``Q_BOUND``: the outer rings in x and y and the top ``topk`` layers come
     back untouched, while the interior moves. These are not ghost cells --
     REAM lets transport scribble on them and then overwrites
-    (``mint.cpp:269-290, 656-681``)."""
+    (``mint.cpp:269-290, 656-681``).
+    """
     grid, met, q0, topk = case(topk=3)
     q, _ = mint.mint(q0, met, grid, DT, topk=topk)
     q = np.asarray(q)
@@ -114,8 +116,8 @@ def test_boundaries_are_saved_and_restored():
     np.testing.assert_array_equal(q[:, grid.ny - 1], q0[:, grid.ny - 1])
     np.testing.assert_array_equal(q[0, :], q0[0, :])
     np.testing.assert_array_equal(q[grid.nx - 1, :], q0[grid.nx - 1, :])
-    np.testing.assert_array_equal(q[:, :, : topk], q0[:, :, : topk])
-    assert not np.allclose(q[1:-1, 1:-1, topk :], q0[1:-1, 1:-1, topk :])
+    np.testing.assert_array_equal(q[:, :, :topk], q0[:, :, :topk])
+    assert not np.allclose(q[1:-1, 1:-1, topk:], q0[1:-1, 1:-1, topk:])
 
 
 def test_restore_can_be_disabled():
@@ -127,8 +129,7 @@ def test_restore_can_be_disabled():
     np.testing.assert_array_equal(
         np.asarray(kept)[1:-1, 1:-1, ka], np.asarray(free)[1:-1, 1:-1, ka]
     )
-    assert not np.allclose(np.asarray(kept)[:, :, : topk],
-                           np.asarray(free)[:, :, : topk])
+    assert not np.allclose(np.asarray(kept)[:, :, :topk], np.asarray(free)[:, :, :topk])
 
 
 # ----------------------------------------------------------------- the floors
@@ -151,7 +152,8 @@ def test_entry_floor_is_applied():
 def test_negatives_are_counted_and_reported():
     """The diagnostics stand in for REAM's ``printf``/``exit(0)``: advection
     negatives are floored and counted (``mint.cpp:373``), diffusion negatives
-    are counted where REAM would abort (``mint.cpp:404``)."""
+    are counted where REAM would abort (``mint.cpp:404``).
+    """
     grid, met, q0, topk = case()
     _, d = mint.mint(q0, met, grid, DT, topk=topk)
     assert d.n_negative_advection.shape == (q0.shape[3],)
@@ -169,7 +171,8 @@ def test_negatives_are_counted_and_reported():
 def test_nsub_splits_the_step():
     """``nsub`` sub-steps of ``dt/nsub`` must equal that many single-sub-step
     calls, which is what makes the fixed schedule a faithful stand-in for
-    REAM's (broken) adaptive one."""
+    REAM's (broken) adaptive one.
+    """
     grid, met, q0, topk = case()
     together, _ = mint.mint(q0, met, grid, DT, topk=topk, nsub=3, restore_boundaries=False)
 
@@ -178,9 +181,7 @@ def test_nsub_splits_the_step():
         q, _ = mint.mint(q, met, grid, DT / 3, topk=topk, nsub=1, restore_boundaries=False)
     # the entry floor runs once per call rather than once per sub-step, so this
     # is equal only where nothing hits the floor -- true for this case
-    np.testing.assert_allclose(
-        np.asarray(together), np.asarray(q), rtol=1e-12, atol=0.0
-    )
+    np.testing.assert_allclose(np.asarray(together), np.asarray(q), rtol=1e-12, atol=0.0)
 
 
 def test_nsub_must_be_positive():
@@ -210,8 +211,7 @@ def test_calm_case_is_a_noop():
     """
     grid, met, q0, topk = case(calm=True)
 
-    exact, d = mint.mint(q0, met, grid, DT, topk=topk, restore_boundaries=False,
-                       dtype=jnp.float64)
+    exact, d = mint.mint(q0, met, grid, DT, topk=topk, restore_boundaries=False, dtype=jnp.float64)
     np.testing.assert_allclose(np.asarray(exact), q0, rtol=1e-12, atol=0.0)
     assert int(np.asarray(d.n_negative_advection).sum()) == 0
 
@@ -248,8 +248,10 @@ def test_jit_and_reverse_mode_work():
 
     f = jax.jit(lambda x: mint.mint(x, met, grid, DT, topk=topk)[0])
     np.testing.assert_allclose(
-        np.asarray(f(q)), np.asarray(mint.mint(q, met, grid, DT, topk=topk)[0]),
-        rtol=1e-6, atol=0.0,
+        np.asarray(f(q)),
+        np.asarray(mint.mint(q, met, grid, DT, topk=topk)[0]),
+        rtol=1e-6,
+        atol=0.0,
     )
 
     g = np.asarray(jax.grad(lambda x: jnp.sum(mint.mint(x, met, grid, DT, topk=topk)[0] ** 2))(q))
@@ -258,7 +260,7 @@ def test_jit_and_reverse_mode_work():
 
     # the boundary restore makes the gradient at a restored cell exactly the
     # gradient of the identity, which is a useful structural check
-    assert np.all(g[:, :, : topk] != 0.0)
+    assert np.all(g[:, :, :topk] != 0.0)
 
 
 # ---------------------------------------------------------- boundary conditions
@@ -266,12 +268,16 @@ def test_jit_and_reverse_mode_work():
 
 def _uniform(nx, ny, nz, *, u=0.0, v=0.0, w=0.0, kz=0.0, dp=50.0):
     adv = mint.AdvectionMet(
-        ub=np.full((nx + 1, ny, nz), u), vb=np.full((nx, ny + 1, nz), v),
-        wb=np.full((nx, ny, nz), w), dp=np.full((nx, ny, nz), dp),
-        psb=np.full((nx, ny), 400.0), xmsf=np.ones((nx, ny)),
+        ub=np.full((nx + 1, ny, nz), u),
+        vb=np.full((nx, ny + 1, nz), v),
+        wb=np.full((nx, ny, nz), w),
+        dp=np.full((nx, ny, nz), dp),
+        psb=np.full((nx, ny), 400.0),
+        xmsf=np.ones((nx, ny)),
     )
     dif = mint.DiffusionMet(
-        dzq=np.full((nx, ny, nz), 100.0), xzb=np.full((nx, ny, nz), kz),
+        dzq=np.full((nx, ny, nz), 100.0),
+        xzb=np.full((nx, ny, nz), kz),
         den=np.full((nx, ny, nz), 2.5e25),
     )
     return jax.tree.map(jnp.asarray, mint.TransportMet(advection=adv, diffusion=dif))
@@ -280,18 +286,19 @@ def _uniform(nx, ny, nz, *, u=0.0, v=0.0, w=0.0, kz=0.0, dp=50.0):
 def test_lateral_boundary_is_dirichlet_and_feeds_inflow():
     """The rings are not inert: the sweeps read them as the inflow source, so
     whatever sits there advects into the domain. That is the whole mechanism by
-    which a lateral boundary condition acts -- see the README."""
+    which a lateral boundary condition acts -- see the README.
+    """
     nx, ny, nz = 12, 10, 8
     topk = 2
     grid = mint.Grid(nx, ny, nz, dx=4000.0)
     met = _uniform(nx, ny, nz, u=5.0)
 
     q = np.zeros((nx, ny, nz, 1))
-    q[0, :, :, :] = 1.0                     # hold the west ring at 1
+    q[0, :, :, :] = 1.0  # hold the west ring at 1
     out = np.asarray(mint.mint(q, met, grid, DT, topk=topk)[0])
 
     assert out[1, 1:-1, topk:, 0].max() > 0.1, "no inflow from the west ring"
-    np.testing.assert_array_equal(out[0], q[0])   # and the ring itself is held
+    np.testing.assert_array_equal(out[0], q[0])  # and the ring itself is held
 
     # with the ring at zero, nothing enters
     q0 = np.zeros((nx, ny, nz, 1))
@@ -301,11 +308,12 @@ def test_lateral_boundary_is_dirichlet_and_feeds_inflow():
 def test_surface_is_a_zero_flux_wall():
     """A downward wind against the closed bottom must pile mass up rather than
     lose it. The conserved quantity is ``sum(q*ps)``, not ``sum(q)``, because
-    the pressure thickness itself changes under a divergent wind."""
+    the pressure thickness itself changes under a divergent wind.
+    """
     nx, ny, nz = 12, 10, 8
     topk = 2
     grid = mint.Grid(nx, ny, nz, dx=4000.0)
-    met = _uniform(nx, ny, nz, w=-2e-5)     # WB < 0 is downward
+    met = _uniform(nx, ny, nz, w=-2e-5)  # WB < 0 is downward
 
     q = np.zeros((nx, ny, nz, 1))
     q[:, :, nz - 2, :] = 1.0
@@ -327,7 +335,8 @@ def test_held_top_layers_are_a_sink_for_diffusion():
     solve couples the whole column at once, so this is nonzero even in a single
     step. In REAM's float64 arithmetic it accounts for the loss exactly; the
     float32 default, whose mass rescale is confined to the transported
-    interior, loses the same amount to float32 accuracy."""
+    interior, loses the same amount to float32 accuracy.
+    """
     nx, ny, nz, topk = 12, 10, 8, 2
     grid = mint.Grid(nx, ny, nz, dx=4000.0)
     met = _uniform(nx, ny, nz, kz=50.0)
@@ -337,14 +346,18 @@ def test_held_top_layers_are_a_sink_for_diffusion():
     q[:, :, nz - 1, :] = 1.0
 
     tend, _ = mint.vertical_diffusion(
-        jnp.asarray(np.maximum(q, FLOOR_ENTRY)), met.diffusion, DT,
-        tendency_dtype=jnp.float64, dtype=jnp.float64,
+        jnp.asarray(np.maximum(q, FLOOR_ENTRY)),
+        met.diffusion,
+        DT,
+        tendency_dtype=jnp.float64,
+        dtype=jnp.float64,
     )
     discarded = float((np.asarray(tend)[i, j, : topk - 1, 0] * DT).sum())
 
     def lost(dtype):
-        out = np.asarray(mint.mint(q, met, grid, DT, topk=topk, restore_boundaries=False,
-                                 dtype=dtype)[0])
+        out = np.asarray(
+            mint.mint(q, met, grid, DT, topk=topk, restore_boundaries=False, dtype=dtype)[0]
+        )
         return float(q[i, j, :, 0].sum() - out[i, j, :, 0].sum())
 
     lost64 = lost(jnp.float64)
@@ -355,7 +368,8 @@ def test_held_top_layers_are_a_sink_for_diffusion():
 
 def test_outflow_is_reported_so_the_budget_closes():
     """Mass advected into a ring is discarded by the restore, which is why an
-    open run reaches steady state. The amount is in ``diag.advection[k].tf``."""
+    open run reaches steady state. The amount is in ``diag.advection[k].tf``.
+    """
     nx, ny, nz = 16, 10, 8
     topk = 1
     grid = mint.Grid(nx, ny, nz, dx=4000.0)
@@ -384,7 +398,8 @@ def _bc_case(nx=12, ny=10, nz=8, nt=2, topk=2, u=5.0):
 def test_constant_boundary_drives_inflow_per_tracer():
     """``constant_boundary`` accepts a per-tracer value, and the inflow it
     produces is linear in that value -- these are Dirichlet inflow
-    concentrations, not a mask."""
+    concentrations, not a mask.
+    """
     grid, met, q, topk = _bc_case()
     nt = q.shape[3]
     bc = mint.constant_boundary(grid, nt, value=[1.0, 0.25], topk=topk)
@@ -401,16 +416,15 @@ def test_constant_boundary_drives_inflow_per_tracer():
 def test_boundary_is_applied_before_transport_not_only_after():
     """Applying the values only at the end would advect the *previous* step's
     boundary inward. REAM avoids that by having ``UPDBD`` overwrite the cells
-    before ``MINT`` runs, so ``mint`` applies them first as well as last."""
+    before ``MINT`` runs, so ``mint`` applies them first as well as last.
+    """
     grid, met, q, topk = _bc_case()
     nt = q.shape[3]
     bc = mint.constant_boundary(grid, nt, value=1.0, topk=topk)
 
     supplied = np.asarray(mint.mint(q, met, grid, DT, topk=topk, boundary=bc)[0])
     # the same thing done by hand: write the boundary in, then hold it
-    by_hand = np.asarray(
-        mint.mint(mint.apply_boundary(q, bc, grid), met, grid, DT, topk=topk)[0]
-    )
+    by_hand = np.asarray(mint.mint(mint.apply_boundary(q, bc, grid), met, grid, DT, topk=topk)[0])
     np.testing.assert_array_equal(supplied, by_hand)
 
     # and it really matters: without it, nothing enters on the first step
@@ -420,7 +434,8 @@ def test_boundary_is_applied_before_transport_not_only_after():
 
 def test_partial_boundary_leaves_the_other_faces_alone():
     """A ``None`` face means "keep what is in ``q`` there", so a caller can
-    prescribe only the top, or only one ring."""
+    prescribe only the top, or only one ring.
+    """
     grid, met, q, topk = _bc_case()
     nt = q.shape[3]
     q = q.copy()
@@ -435,7 +450,8 @@ def test_partial_boundary_leaves_the_other_faces_alone():
 
 def test_boundary_round_trips_through_a_full_field():
     """``boundary_from_field`` then ``apply_boundary`` is the identity on the
-    boundary cells, which is the path a whole-domain boundary file takes."""
+    boundary cells, which is the path a whole-domain boundary file takes.
+    """
     grid, _, q, topk = _bc_case()
     rng = np.random.default_rng(3)
     source = rng.random(q.shape)
@@ -443,14 +459,20 @@ def test_boundary_round_trips_through_a_full_field():
     bc = mint.boundary_from_field(source, grid, topk=topk)
     out = np.asarray(mint.apply_boundary(np.zeros_like(source), bc, grid))
 
-    for sl in (np.s_[:, 0], np.s_[:, grid.ny - 1], np.s_[0, :],
-               np.s_[grid.nx - 1, :], np.s_[:, :, :topk]):
+    for sl in (
+        np.s_[:, 0],
+        np.s_[:, grid.ny - 1],
+        np.s_[0, :],
+        np.s_[grid.nx - 1, :],
+        np.s_[:, :, :topk],
+    ):
         np.testing.assert_array_equal(out[sl], source[sl])
 
 
 def test_top_wins_where_a_ring_and_the_top_overlap():
     """REAM restores the rings first and the top layers second, so a corner
-    cell in both ends up with the top value (``mint.cpp:656-681``)."""
+    cell in both ends up with the top value (``mint.cpp:656-681``).
+    """
     grid, _, q, topk = _bc_case()
     nt = q.shape[3]
     bc = mint.BoundaryValues(
@@ -458,7 +480,7 @@ def test_top_wins_where_a_ring_and_the_top_overlap():
         top=np.full((grid.nx, grid.ny, topk, nt), 2.0),
     )
     out = np.asarray(mint.apply_boundary(q, bc, grid))
-    assert out[0, 5, 0, 0] == 2.0          # in both -> top
+    assert out[0, 5, 0, 0] == 2.0  # in both -> top
     assert out[0, 5, topk, 0] == 1.0  # ring only
 
 
@@ -474,7 +496,8 @@ def test_boundary_shape_errors_are_specific():
 
 def test_boundary_top_depth_must_match_topk():
     """``mint`` must reject a ``boundary.top`` whose depth does not match the
-    ``topk`` it was called with, rather than silently misreading the array."""
+    ``topk`` it was called with, rather than silently misreading the array.
+    """
     grid, met, q, topk = _bc_case()
     nt = q.shape[3]
     bc = mint.constant_boundary(grid, nt, value=1.0, topk=topk + 1)
@@ -485,7 +508,8 @@ def test_boundary_top_depth_must_match_topk():
 def test_gradient_flows_to_the_boundary_values():
     """The inflow concentration is differentiable, which is what a
     boundary-condition inversion needs -- the lateral boundary is often as
-    uncertain as the emissions."""
+    uncertain as the emissions.
+    """
     grid, met, q, topk = _bc_case()
     nt = q.shape[3]
 
@@ -511,9 +535,9 @@ def test_readme_input_spec_is_what_the_code_accepts():
 
     rng = np.random.default_rng(0)
     adv = mint.AdvectionMet(
-        ub=np.zeros((nx + 1, ny, nz)),          # one longer in x
-        vb=np.zeros((nx, ny + 1, nz)),          # one longer in y
-        wb=np.zeros((nx, ny, nz)),              # not staggered
+        ub=np.zeros((nx + 1, ny, nz)),  # one longer in x
+        vb=np.zeros((nx, ny + 1, nz)),  # one longer in y
+        wb=np.zeros((nx, ny, nz)),  # not staggered
         dp=np.full((nx, ny, nz), 20.0),
         psb=np.full((nx, ny), 1000.0),
         xmsf=np.ones((nx, ny)),
@@ -524,27 +548,31 @@ def test_readme_input_spec_is_what_the_code_accepts():
         den=np.full((nx, ny, nz), 2.5e25),
     )
     met = mint.TransportMet(advection=adv, diffusion=dif)
-    q = np.full((nx, ny, nz, nt), 0.5)          # float64 state
+    q = np.full((nx, ny, nz, nt), 0.5)  # float64 state
     assert q.dtype == np.float64
 
-    out, d = mint.mint(q, met, grid, 300.0, topk=topk,
-                     mw_ratio=np.array([1.0, 46.0 / 28.9, 48.0 / 28.9]))
+    out, d = mint.mint(
+        q, met, grid, 300.0, topk=topk, mw_ratio=np.array([1.0, 46.0 / 28.9, 48.0 / 28.9])
+    )
     assert np.asarray(out).shape == (nx, ny, nz, nt)
     assert np.asarray(out).dtype == np.float64, "the state keeps its dtype"
 
     bc = mint.BoundaryValues(
-        south=np.zeros((nx, nz, nt)), north=np.zeros((nx, nz, nt)),
-        west=np.zeros((ny, nz, nt)), east=np.zeros((ny, nz, nt)),
+        south=np.zeros((nx, nz, nt)),
+        north=np.zeros((nx, nz, nt)),
+        west=np.zeros((ny, nz, nt)),
+        east=np.zeros((ny, nz, nt)),
         top=np.zeros((nx, ny, topk, nt)),
     )
-    mint.apply_boundary(q, bc, grid)               # all five shapes accepted
+    mint.apply_boundary(q, bc, grid)  # all five shapes accepted
 
     del rng, d
 
 
 def test_staggered_wind_shapes_are_enforced():
     """The `nx+1` / `ny+1` staggering is the easiest thing to get wrong, so the
-    error has to name the expected length."""
+    error has to name the expected length.
+    """
     nx, ny, nz, nt = 9, 8, 7, 1
     topk = 1
     grid = mint.Grid(nx, ny, nz, dx=36000.0)
@@ -570,7 +598,8 @@ def test_staggered_wind_shapes_are_enforced():
 
 def test_last_diffusivity_entry_is_never_read():
     """README: ``xzb[..., nz-1]`` is the interface below the bottom layer, which
-    does not exist, so its value cannot matter."""
+    does not exist, so its value cannot matter.
+    """
     nx, ny, nz, nt = 9, 8, 7, 1
     topk = 1
     grid = mint.Grid(nx, ny, nz, dx=36000.0)
@@ -600,7 +629,8 @@ def test_nsub_vertical_default_changes_nothing():
 def test_nsub_vertical_is_close_to_sub_stepping_the_whole_step():
     """Sub-stepping only the vertical sweep is another valid splitting of the same step,
     not the same arithmetic, so it agrees with full sub-stepping to the order of the
-    splitting error: far closer to it than either is to the starting field."""
+    splitting error: far closer to it than either is to the starting field.
+    """
     grid, met, q0, topk = case()
     full, _ = mint.mint(q0, met, grid, DT, topk=topk, nsub=2)
     split, d = mint.mint(q0, met, grid, DT, topk=topk, nsub=1, nsub_vertical=2)

@@ -24,8 +24,9 @@ DT = 300.0  # REAM's transport step
 def run(kdim, nstep, timetotal, layerh, kz, cinit):
     toks = [f"{kdim} {nstep} {timetotal!r}"]
     toks += [f"{v:.17g}" for a in (layerh, kz, cinit) for v in a]
-    out = subprocess.run([EXE], input="\n".join(toks), capture_output=True,
-                         text=True, check=True).stdout.split()
+    out = subprocess.run(
+        [EXE], input="\n".join(toks), capture_output=True, text=True, check=True
+    ).stdout.split()
     return np.array([float(x) for x in out], dtype=np.float64)
 
 
@@ -56,7 +57,8 @@ def kz_profiles(kdim, rng):
 def conc_profiles(kdim, rng):
     """Initial concentrations. The solve is linear in these, so the shapes
     matter and the absolute scale does not; one case carries a realistic
-    molec/m3 magnitude anyway to check nothing overflows."""
+    molec/m3 magnitude anyway to check nothing overflows.
+    """
     k = np.arange(kdim, dtype=np.float64)
     surface_spike = np.zeros(kdim)
     surface_spike[-1] = 1.0

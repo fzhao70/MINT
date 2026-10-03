@@ -42,3 +42,47 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+target-version = "py311"
+extend-exclude = ["*.md"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import order
+    "B",       # bugbear
+    "UP",      # pyupgrade
+    "C4",      # comprehensions
+    "SIM",     # simplifications
+    "PIE",     # misc. lints
+    "RUF",     # ruff's own rules
+    "D",       # docstring layout (numpy convention)
+]
+ignore = [
+    "E501",    # line length: the formatter wraps what it can; dense numerics stay unwrapped
+    "E741",    # l, I, O: index names follow the Fortran/C++ reference
+    "B008",    # immutable option objects as argument defaults
+    "B023",    # closures over loop variables: several are intentionally reference-faithful
+    "B905",    # zip() without strict=: adding it is a behaviour change, not a style fix
+    "UP015", "UP018", "UP031", "UP035",  # rewrites that touch numeric/string literals
+    "C408",    # dict(...) reads better for keyword tables
+    "SIM105",  # try/except/pass is as clear as contextlib.suppress
+    "SIM108",  # ternaries are not clearer in numerical branches
+    "SIM905",  # "a b c".split() keeps name tables compact
+    "RUF001", "RUF002", "RUF003",  # Greek letters and math symbols in text are deliberate
+    "RUF005",  # list concatenation over unpacking
+    "RUF046",  # int(round(x)) is kept: x may be a NumPy scalar
+    "RUF059",  # unused names in a shape unpacking document the layout
+    "D1",      # missing docstrings are not enforced
+    "D205", "D400", "D401", "D415",  # summaries may span lines and need not be imperative
+    "D417",    # argument tables list what needs explaining, not every argument
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+# jax_enable_x64 and sys.path are set before the imports that depend on them
+"__init__.py" = ["E402"]
+"{tests,benchmarks,examples,scripts,reference,runs}/**" = ["E402"]

@@ -80,9 +80,16 @@ def advect1d_seq(dtin, q0, u, dx0, ps0, ps1, xps):
             if imxmn[i + 1]:
                 cf = f(q0[i] + (1.75 - 0.45 * x1) * x1n)
             cf1 = f(min(max(cf, min(q0[i], q0[i + 1])), max(q0[i], q0[i + 1])))
-            qn[i] = f(max(vcmin[i], min(vcmax[i],
-                      f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * xps[i])) / ps1[i])
-                      + f(flux[i - 1] / f(ps1[i] * dx2[i])))))
+            qn[i] = f(
+                max(
+                    vcmin[i],
+                    min(
+                        vcmax[i],
+                        f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * xps[i])) / ps1[i])
+                        + f(flux[i - 1] / f(ps1[i] * dx2[i])),
+                    ),
+                )
+            )
             flux[i] = f(f(f(q0[i] * ps0[i] - qn[i] * ps1[i]) * dx2[i]) + flux[i - 1])
 
     if u[idx] < 0:
@@ -90,9 +97,18 @@ def advect1d_seq(dtin, q0, u, dx0, ps0, ps1, xps):
     for i in range(idm, 1, -1):
         if u[i] >= 0:
             if u[i + 1] < 0:  # convergence cell
-                qn[i] = f(max(vcmin[i], min(vcmax[i],
-                          f(f(q0[i] * ps0[i] / ps1[i])
-                            + f(f(-flux[i] + flux[i - 1]) / f(ps1[i] * dx2[i]))))))
+                qn[i] = f(
+                    max(
+                        vcmin[i],
+                        min(
+                            vcmax[i],
+                            f(
+                                f(q0[i] * ps0[i] / ps1[i])
+                                + f(f(-flux[i] + flux[i - 1]) / f(ps1[i] * dx2[i]))
+                            ),
+                        ),
+                    )
+                )
                 ax = f(flux[i - 1] - flux[i])
                 bx = f(f(qn[i] * ps1[i] - q0[i] * ps0[i]) * dx2[i])
                 em = f(em + (bx - ax) * 100.0 / 9.81)
@@ -107,9 +123,16 @@ def advect1d_seq(dtin, q0, u, dx0, ps0, ps1, xps):
             cf1 = f(min(max(cf, min(q0[i], q0[i - 1])), max(q0[i], q0[i - 1])))
             if u[i + 1] >= 0:
                 cf1 = q0[i]  # outflow-only cell
-            qn[i] = f(max(vcmin[i], min(vcmax[i],
-                      f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * xps[i])) / ps1[i])
-                      - f(flux[i] / f(ps1[i] * dx2[i])))))
+            qn[i] = f(
+                max(
+                    vcmin[i],
+                    min(
+                        vcmax[i],
+                        f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * xps[i])) / ps1[i])
+                        - f(flux[i] / f(ps1[i] * dx2[i])),
+                    ),
+                )
+            )
             flux[i - 1] = f(f(f(qn[i] * ps1[i] - q0[i] * ps0[i]) * dx2[i]) + flux[i])
 
     for i in range(2, idm + 1):
@@ -167,15 +190,26 @@ def vadvct_seq(dtin, q, w, dz0, ps0, ps1, zps, kbx=2):
             if imxmn[i + 1]:
                 cf = f(q0[i] + (1.75 - 0.45 * x1) * x1n)
             cf1 = f(min(max(cf, min(q0[i], q0[i + 1])), max(q0[i], q0[i + 1])))
-            qn[i] = f(max(vcmin[i], min(vcmax[i],
-                      f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * zps[i]) + flux[i - 1]) / ps1[i]))))
+            qn[i] = f(
+                max(
+                    vcmin[i],
+                    min(
+                        vcmax[i],
+                        f(f(q0[i] * ps0[i] - f(f(x1 * cf1) * zps[i]) + flux[i - 1]) / ps1[i]),
+                    ),
+                )
+            )
             flux[i] = f(f(q0[i] * ps0[i] - qn[i] * ps1[i]) + flux[i - 1])
 
     for i in range(ke, kbx - 1, -1):
         if w[i] >= 0:
             if w[i + 1] < 0:  # convergence cell
-                qn[i] = f(max(vcmin[i], min(vcmax[i],
-                          f(f(q0[i] * ps0[i] - flux[i] + flux[i - 1]) / ps1[i]))))
+                qn[i] = f(
+                    max(
+                        vcmin[i],
+                        min(vcmax[i], f(f(q0[i] * ps0[i] - flux[i] + flux[i - 1]) / ps1[i])),
+                    )
+                )
                 ax = f(flux[i - 1] - flux[i])
                 bx = f(qn[i] * ps1[i] - q0[i] * ps0[i])
                 em = f(em + bx - ax)
@@ -190,8 +224,14 @@ def vadvct_seq(dtin, q, w, dz0, ps0, ps1, zps, kbx=2):
             cf1 = f(min(max(cf, min(q0[i], q0[i - 1])), max(q0[i], q0[i - 1])))
             if w[i + 1] >= 0:
                 cf1 = q0[i]  # outflow-only cell
-            qn[i] = f(max(vcmin[i], min(vcmax[i],
-                      f(f(q0[i] * ps0[i] - flux[i] - f(f(x1 * cf1) * zps[i])) / ps1[i]))))
+            qn[i] = f(
+                max(
+                    vcmin[i],
+                    min(
+                        vcmax[i], f(f(q0[i] * ps0[i] - flux[i] - f(f(x1 * cf1) * zps[i])) / ps1[i])
+                    ),
+                )
+            )
             flux[i - 1] = f(f(qn[i] * ps1[i] - q0[i] * ps0[i]) + flux[i])
 
     for i in range(kbx, ke + 1):
