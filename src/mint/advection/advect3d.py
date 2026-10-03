@@ -86,7 +86,8 @@ def _check_met(met, grid):
     """Validate the met shapes up front so a staggering mistake gets a clear
     message instead of an opaque broadcasting failure from inside the pressure
     pre-update. ``ub`` is one longer in x and ``vb`` one longer in y; getting
-    that wrong is the most common way to misuse this."""
+    that wrong is the most common way to misuse this.
+    """
     nx, ny, nz = grid.shape
     expect = {
         "ub": (nx + 1, ny, nz),
@@ -101,11 +102,12 @@ def _check_met(met, grid):
         if got != want:
             hint = ""
             if name in ("ub", "vb"):
-                hint = (f" -- {name} is face-indexed and so is one longer than"
-                        f" the grid in {'x' if name == 'ub' else 'y'}")
+                hint = (
+                    f" -- {name} is face-indexed and so is one longer than"
+                    f" the grid in {'x' if name == 'ub' else 'y'}"
+                )
             raise ValueError(
-                f"met.{name} must have shape {want} for grid {grid.shape}, "
-                f"got {got}{hint}"
+                f"met.{name} must have shape {want} for grid {grid.shape}, got {got}{hint}"
             )
 
 
@@ -130,7 +132,8 @@ def _alpha(cms0, cms1, tf, accum):
 
 def _met(a, axis):
     """Put ``axis`` in front and append a singleton tracer axis, so a met
-    field broadcasts against ``q``'s ``(swept, other, other, ntracer)``."""
+    field broadcasts against ``q``'s ``(swept, other, other, ntracer)``.
+    """
     return jnp.moveaxis(a, axis, 0)[..., None]
 
 
@@ -148,9 +151,25 @@ def _boundary_fluxes(flux, n, mw, vertical=False):
     return first * mw, last * mw
 
 
-def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
-                      want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, g_flux=9.81,
-                      unroll=None):
+def _horizontal_sweep(
+    q,
+    u,
+    dxx,
+    ps0,
+    ps1,
+    xps,
+    xmsf2,
+    dt,
+    p2m,
+    mw,
+    accum,
+    want_flux=True,
+    q_hi=None,
+    ps0_hi=None,
+    ps1_hi=None,
+    g_flux=9.81,
+    unroll=None,
+):
     """One horizontal direction: kernel, flux scaling, then ``ALPHA``.
 
     Every array has the swept axis leading; the met arrays carry a singleton
@@ -168,8 +187,9 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
-    qn, em, flux = advect1d(q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux,
-                            unroll=unroll)
+    qn, em, flux = advect1d(
+        q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux, unroll=unroll
+    )
 
     # advection.cpp:576,585 -- air-mass flux to tracer-mass flux. Applied
     # BEFORE ALPHA consumes the two boundary fluxes.
@@ -182,10 +202,8 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
     state = q_hi.dtype
     term = (p2m * mw / xmsf2).astype(accum)
     qn_hi = qn[inner].astype(state)
-    cms0 = jnp.sum(
-        ps0_hi[inner].astype(accum) * q_hi[inner].astype(accum) * term[inner], axis=0)
-    cms1 = jnp.sum(
-        ps1_hi[inner].astype(accum) * qn_hi.astype(accum) * term[inner], axis=0)
+    cms0 = jnp.sum(ps0_hi[inner].astype(accum) * q_hi[inner].astype(accum) * term[inner], axis=0)
+    cms1 = jnp.sum(ps1_hi[inner].astype(accum) * qn_hi.astype(accum) * term[inner], axis=0)
     alpha = _alpha(cms0, cms1, tf, accum)
 
     # The rescale multiply lands in the STATE dtype, which is what makes it
@@ -194,11 +212,28 @@ def _horizontal_sweep(q, u, dxx, ps0, ps1, xps, xmsf2, dt, p2m, mw, accum,
     return q_inner, flux, em, tf, alpha
 
 
-def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
-                    want_flux=True, q_hi=None, ps0_hi=None, ps1_hi=None, unroll=None):
+def _vertical_sweep(
+    q,
+    w,
+    dz0,
+    ps0,
+    ps1,
+    zps,
+    xmsf2,
+    dt,
+    p2m,
+    mw,
+    accum,
+    want_flux=True,
+    q_hi=None,
+    ps0_hi=None,
+    ps1_hi=None,
+    unroll=None,
+):
     """The vertical direction. Differs from :func:`_horizontal_sweep` in the
     flux conversion (``P2M*FMWL/XMSF**2`` rather than just ``FMWL``), in where
-    that factor enters the mass sums, and in the swept range."""
+    that factor enters the mass sums, and in the swept range.
+    """
     n = q.shape[0]
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
@@ -217,19 +252,32 @@ def _vertical_sweep(q, w, dz0, ps0, ps1, zps, xmsf2, dt, p2m, mw, accum,
     post = (p2m / xmsf2).astype(accum)
     mw_a = jnp.asarray(mw, accum)
     qn_hi = qn[inner].astype(state)
-    cms0 = jnp.sum(
-        ps0_hi[inner].astype(accum) * q_hi[inner].astype(accum) * mw_a, axis=0) * post
-    cms1 = jnp.sum(
-        ps1_hi[inner].astype(accum) * qn_hi.astype(accum) * mw_a, axis=0) * post
+    cms0 = jnp.sum(ps0_hi[inner].astype(accum) * q_hi[inner].astype(accum) * mw_a, axis=0) * post
+    cms1 = jnp.sum(ps1_hi[inner].astype(accum) * qn_hi.astype(accum) * mw_a, axis=0) * post
     alpha = _alpha(cms0, cms1, tf, accum)
 
     q_inner = qn_hi * alpha.astype(state)
     return q_inner, flux, em, tf, alpha
 
 
-def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=None,
-             fluxes=True, dtype=None, g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
-             unroll=None, nsub_vertical=1):
+def advect3d(
+    q,
+    met,
+    grid,
+    dt,
+    *,
+    topk,
+    mw_ratio=None,
+    ifhadv=True,
+    accum_dtype=None,
+    fluxes=True,
+    dtype=None,
+    g_p2m=P2M_GRAVITY,
+    area_weighted=True,
+    g_flux=None,
+    unroll=None,
+    nsub_vertical=1,
+):
     """One 3-D advection step for every tracer at once.
 
     Parameters
@@ -361,7 +409,8 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     def reduce(em, tf, alpha):
         """C accumulates EM and TF over the sweep's whole loop nest and takes
         the running max of ALPHA into SCALE; here that is a reduction over the
-        two non-swept spatial axes."""
+        two non-swept spatial axes.
+        """
         return em.sum((0, 1)), tf.sum((0, 1)), alpha.max((0, 1))
 
     # ------------------------------------------------------------------ x
@@ -374,11 +423,16 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         lo(_met(tpsx[:, ys, ks], 0)),
         lo(_met(dp[:, ys, ks], 0)),
         _col(xmsf2[:, ys], 0),
-        dt_w, p2m, mw, accum, fluxes,
+        dt_w,
+        p2m,
+        mw,
+        accum,
+        fluxes,
         q_hi=q[:, ys, ks, :],
         ps0_hi=_met(dp[:, ys, ks], 0),
         ps1_hi=_met(tpsx[:, ys, ks], 0),
-        g_flux=g_flux, unroll=unroll,
+        g_flux=g_flux,
+        unroll=unroll,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(q_i)
@@ -396,11 +450,16 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
         lo(_met(tpsy[xs, :, ks], 1)),
         lo(_met(dp[xs, :, ks], 1)),
         _col(xmsf2[xs, :], 1),
-        dt_w, p2m, mw, accum, fluxes,
+        dt_w,
+        p2m,
+        mw,
+        accum,
+        fluxes,
         q_hi=jnp.moveaxis(q[xs, :, ks, :], 1, 0),
         ps0_hi=_met(tpsx[xs, :, ks], 1),
         ps1_hi=_met(tpsy[xs, :, ks], 1),
-        g_flux=g_flux, unroll=unroll,
+        g_flux=g_flux,
+        unroll=unroll,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(jnp.moveaxis(q_i, 0, 1))
@@ -411,9 +470,7 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
     # ------------------------------------------------------------------ z
     # Active block: interior x and y, every layer. W = -WB with a zero face
     # below the bottom layer (advection.cpp:432-441).
-    w = jnp.concatenate(
-        [-jnp.asarray(met.wb)[xs, ys, :], jnp.zeros_like(dp[xs, ys, :1])], axis=2
-    )
+    w = jnp.concatenate([-jnp.asarray(met.wb)[xs, ys, :], jnp.zeros_like(dp[xs, ys, :1])], axis=2)
     # The pressure goes from tpsy to tpsz in nsub_vertical equal parts. The two ends are
     # taken as they are, so one sweep is exactly the code it always was.
     ps_lo, ps_hi = tpsy[xs, ys, :], tpsz[xs, ys, :]
@@ -437,10 +494,15 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
             lo(_met(ps1_z, 2)),
             lo(_met(dp[xs, ys, :], 2)),
             xmsf2[xs, ys, None],
-            dt_z, p2m, mw, accum, fluxes,
+            dt_z,
+            p2m,
+            mw,
+            accum,
+            fluxes,
             q_hi=jnp.moveaxis(q[xs, ys, :, :], 2, 0),
             ps0_hi=_met(ps0_z, 2),
-            ps1_hi=_met(ps1_z, 2), unroll=unroll,
+            ps1_hi=_met(ps1_z, 2),
+            unroll=unroll,
         )
         q = q.at[xs, ys, 1:nz, :].set(jnp.moveaxis(q_i, 0, 2))
         if fluxes:
@@ -453,10 +515,14 @@ def advect3d(q, met, grid, dt, *, topk, mw_ratio=None, ifhadv=True, accum_dtype=
             em_z, tf_z, a_z = em_z + em_m, tf_z + tf_m, jnp.maximum(a_z, a_m)
 
     diag = AdvectionDiagnostics(
-        xflux=xflux, yflux=yflux, zflux=zflux,
+        xflux=xflux,
+        yflux=yflux,
+        zflux=zflux,
         em=jnp.stack([em_x, em_y, em_z]),
         tf=jnp.stack([tf_x, tf_y, tf_z]),
         alpha_max=jnp.stack([a_x, a_y, a_z]),
-        tpsx=tpsx, tpsy=tpsy, tpsz=tpsz,
+        tpsx=tpsx,
+        tpsy=tpsy,
+        tpsz=tpsz,
     )
     return q, diag

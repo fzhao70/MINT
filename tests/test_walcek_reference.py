@@ -72,8 +72,16 @@ def _unpack(name):
     n = q.shape[0]
     horizontal = name.startswith("h__")
     return {
-        "n": n, "u": u, "dx0": dx0, "ps0": ps0, "ps1": ps1, "xps": xps, "q": q,
-        "horizontal": horizontal, "q_ref": out[:n], "em_ref": out[n],
+        "n": n,
+        "u": u,
+        "dx0": dx0,
+        "ps0": ps0,
+        "ps1": ps1,
+        "xps": xps,
+        "q": q,
+        "horizontal": horizontal,
+        "q_ref": out[:n],
+        "em_ref": out[n],
         "flux_ref": out[n + 1 : n + (n if not horizontal else n - 1) + 1],
     }
 
@@ -114,7 +122,8 @@ def _still_ends_zeroed(c):
     round-off when the pressure is consistent with the winds, but the line's
     whole mass mismatch when it is not, which ``ALPHA`` then exports through
     a still face (in the vertical, through the ground). Every other face must
-    still match REAM."""
+    still match REAM.
+    """
     ref = c["flux_ref"].copy()
     u, n = c["u"], c["n"]
     last_face, last_idx = (n - 1, n - 2) if c["horizontal"] else (n, n - 1)
@@ -176,7 +185,8 @@ def test_constant_field_is_exactly_preserved(kind):
 def test_boundary_cells_are_held_fixed():
     """The horizontal sweep touches neither boundary cell; the vertical holds
     only the top, because the production caller passes ``KE = KDX``
-    (``advection.cpp:457,693``)."""
+    (``advection.cpp:457,693``).
+    """
     c = _unpack("h__random__random__consistent")
     q_new, _, _ = _run(c)
     assert float(q_new[0]) == float(c["q"][0])
@@ -204,14 +214,17 @@ def test_negative_wind_gradient_sign_is_the_corrected_one():
     # the face value leaves the bracket of (q_c, q_downwind), which the limiter
     # would then clip differently. Compare against the C directly.
     np.testing.assert_allclose(
-        np.asarray(q_new, dtype=np.float64), c["q_ref"], rtol=Q_RTOL,
+        np.asarray(q_new, dtype=np.float64),
+        c["q_ref"],
+        rtol=Q_RTOL,
         atol=Q_RTOL * float(np.abs(c["q_ref"]).max()),
     )
 
 
 def test_batching_is_independent():
     """A stack of different lines must reproduce each line solved alone,
-    bit for bit. This is the property the 3-D driver relies on."""
+    bit for bit. This is the property the 3-D driver relies on.
+    """
     names = [n for n in _NAMES if n.startswith("h__")][:5]
     singles = [_unpack(n) for n in names]
     ref = [_run(c) for c in singles]
@@ -220,8 +233,13 @@ def test_batching_is_independent():
         return np.stack([c[key] for c in singles], axis=-1)
 
     q_b, em_b, flux_b = advect1d(
-        stack("q"), stack("u"), stack("dx0"), stack("ps0"), stack("ps1"),
-        stack("xps"), np.float32(300.0),
+        stack("q"),
+        stack("u"),
+        stack("dx0"),
+        stack("ps0"),
+        stack("ps1"),
+        stack("xps"),
+        np.float32(300.0),
     )
     for k, (q_s, em_s, flux_s) in enumerate(ref):
         np.testing.assert_array_equal(np.asarray(q_b[:, k]), np.asarray(q_s))
@@ -232,21 +250,19 @@ def test_batching_is_independent():
 @pytest.mark.parametrize("kernel_name", ["h", "v"])
 def test_jit_and_reverse_mode_work(kernel_name):
     """Gradients depend on these kernels being differentiable; check now, cheaply,
-    that reverse mode goes through both scans and the optimization barrier."""
+    that reverse mode goes through both scans and the optimization barrier.
+    """
     import jax
     import jax.numpy as jnp
 
     c = _unpack(f"{kernel_name}__sheared__smooth__consistent")
     kernel = advect1d if c["horizontal"] else vadvct
     args = tuple(
-        jnp.asarray(c[k], dtype=jnp.float64)
-        for k in ("q", "u", "dx0", "ps0", "ps1", "xps")
+        jnp.asarray(c[k], dtype=jnp.float64) for k in ("q", "u", "dx0", "ps0", "ps1", "xps")
     )
 
     jitted = jax.jit(lambda *a: kernel(*a, 300.0)[0])
-    np.testing.assert_array_equal(
-        np.asarray(jitted(*args)), np.asarray(kernel(*args, 300.0)[0])
-    )
+    np.testing.assert_array_equal(np.asarray(jitted(*args)), np.asarray(kernel(*args, 300.0)[0]))
 
     def total_mass(q):
         qn, _, _ = kernel(q, *args[1:], 300.0)

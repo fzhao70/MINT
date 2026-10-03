@@ -30,7 +30,14 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import lax
 
-from .face_value import clamp, default_unroll, extremum_flags, face_value, mass_change, upwind_bounds
+from .face_value import (
+    clamp,
+    default_unroll,
+    extremum_flags,
+    face_value,
+    mass_change,
+    upwind_bounds,
+)
 from .walcek_h import _assert_partition
 
 __all__ = ["vadvct"]
@@ -95,9 +102,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
 
     # ---------------------------------------------------------------- forward
     # advection.cpp:222 -- note the strict ``> 0`` and the division by DZ0.
-    seed_up = jnp.where(
-        w[1] > 0, q_ext[0] * w[1] * dt * zps[0] / dz0[0], jnp.zeros_like(q_ext[0])
-    )
+    seed_up = jnp.where(w[1] > 0, q_ext[0] * w[1] * dt * zps[0] / dz0[0], jnp.zeros_like(q_ext[0]))
 
     def _forward(flux_above, i):
         w_i, w_ip = w[i], w[i + 1]
@@ -171,9 +176,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
             emitted = emitted + (flux_new,)
         return (carry_out, em_out), emitted
 
-    (carry_last, em), bwd_out = lax.scan(
-        _backward, (zero, zero), idx, reverse=True, unroll=unroll
-    )
+    (carry_last, em), bwd_out = lax.scan(_backward, (zero, zero), idx, reverse=True, unroll=unroll)
     qn_bwd, mask_bwd = bwd_out[0], bwd_out[1]
 
     # ---------------------------------------------------------------- combine
@@ -216,6 +219,4 @@ def _still_ends(w, n, flux_first, flux_last):
     ``ALPHA`` and the diagnostics read are touched; the cell update is not.
     """
     zero = jnp.zeros_like(flux_first)
-    return (jnp.where(w[1] == 0, zero, flux_first),
-            jnp.where(w[n] == 0, zero, flux_last))
-
+    return (jnp.where(w[1] == 0, zero, flux_first), jnp.where(w[n] == 0, zero, flux_last))

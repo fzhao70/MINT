@@ -1,4 +1,3 @@
-# ruff: noqa: BLE001
 """Time ``advect3d`` on REAM's real domain sizes.
 
 Domains come from ``REAM/constants.cpp``; the transport window is
@@ -31,13 +30,16 @@ DOMAINS = [
     ("d131x131", (131, 131, 35)),
     ("d245x236", (239, 230, 35)),
     ("d449x287", (449, 287, 35)),
-    ("target_300x200x50", (300, 200, 50)),  # Chem_Solver PLAN long-term target
-]
+    ("target_300x200x50", (300, 200, 50)),  # long-term target grid
+]  # fmt: skip
 
 
 def make_inputs(nx, ny, nz, nt, seed=0):
     rng = np.random.default_rng(seed)
-    f = lambda *s: rng.random(s, dtype=np.float32)
+
+    def f(*s):
+        return rng.random(s, dtype=np.float32)
+
     met = AdvectionMet(
         ub=((f(nx + 1, ny, nz) - 0.5) * 30.0),
         vb=((f(nx, ny + 1, nz) - 0.5) * 30.0),
@@ -81,8 +83,10 @@ def main():
     dev = jax.devices()[0]
     print(f"device: {dev.device_kind if hasattr(dev, 'device_kind') else dev}")
     print(f"tracers: {nt}  dt: {DT} s  (advection only: pressure + X + Y + Z)\n")
-    print(f"{'domain':>18} {'grid':>16} {'cells':>9} {'cell-tr':>9} "
-          f"{'press':>8} {'step':>9} {'Mct/s':>8} {'peakMB':>8}")
+    print(
+        f"{'domain':>18} {'grid':>16} {'cells':>9} {'cell-tr':>9} "
+        f"{'press':>8} {'step':>9} {'Mct/s':>8} {'peakMB':>8}"
+    )
     print("-" * 96)
 
     for name, (nx, ny, nz) in DOMAINS:
@@ -95,14 +99,17 @@ def main():
             t_step = timeit(step, q, met)
             cells = nx * ny * nz
             ct = cells * nt
-            print(f"{name:>18} {f'{nx}x{ny}x{nz}':>16} {cells / 1e6:8.2f}M "
-                  f"{ct / 1e6:8.1f}M {t_press * 1e3:7.2f}ms {t_step * 1e3:8.2f}ms "
-                  f"{ct / t_step / 1e6:8.1f} {peak_mb():8.0f}")
+            print(
+                f"{name:>18} {f'{nx}x{ny}x{nz}':>16} {cells / 1e6:8.2f}M "
+                f"{ct / 1e6:8.1f}M {t_press * 1e3:7.2f}ms {t_step * 1e3:8.2f}ms "
+                f"{ct / t_step / 1e6:8.1f} {peak_mb():8.0f}"
+            )
             del q, met, step, press
         except Exception as exc:
             msg = str(exc).split("\n")[0][:60]
-            print(f"{name:>18} {f'{nx}x{ny}x{nz}':>16} {'':>9} {'':>9} "
-                  f"{'--':>8} {'FAILED':>9}  {msg}")
+            print(
+                f"{name:>18} {f'{nx}x{ny}x{nz}':>16} {'':>9} {'':>9} {'--':>8} {'FAILED':>9}  {msg}"
+            )
         gc.collect()
 
     print("\nNote: 'press' is the tracer-independent pressure pre-update, which is")

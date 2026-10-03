@@ -76,13 +76,20 @@ def evolve(nsteps, u=5.0, kz_max=20.0, v=0.0, history=False):
         worst_min = min(worst_min, float(np.asarray(min_after).min()))
         negs += int(np.asarray(na).sum()) + int(np.asarray(nd).sum())
         prev = q
-    return {"q": np.asarray(q), "rel": np.array(rel), "mass": np.array(mass),
-            "worst_min": worst_min, "negs": negs, "weight": weight}
+    return {
+        "q": np.asarray(q),
+        "rel": np.array(rel),
+        "mass": np.array(mass),
+        "worst_min": worst_min,
+        "negs": negs,
+        "weight": weight,
+    }
 
 
 def transit_steps(u):
     """Steps for the wind to cross the domain -- the timescale a plume needs to
-    reach steady state."""
+    reach steady state.
+    """
     return NX * DX / u / DT
 
 
@@ -101,21 +108,22 @@ def test_plume_reaches_a_steady_state():
     r = evolve(nsteps, u=u, history=True)
 
     early = r["rel"][: nsteps // 10].max()
-    late = r["rel"][-nsteps // 10:].max()
+    late = r["rel"][-nsteps // 10 :].max()
     assert late < 1e-3, f"still changing at {late:.2e} per step after {nsteps} steps"
     assert late < early / 50, f"convergence stalled: {early:.2e} -> {late:.2e}"
 
 
 def test_plume_mass_plateaus():
     """The domain mass must level off, not keep climbing. A source balanced by
-    outflow gives a plateau; a leak or a slow instability gives a trend."""
+    outflow gives a plateau; a leak or a slow instability gives a trend.
+    """
     u = 10.0
     nsteps = int(3 * transit_steps(u))
     r = evolve(nsteps, u=u, history=True)
 
     m = r["mass"][:, 1]  # mid-level source
-    tail = m[-nsteps // 10:]
-    before = m[-nsteps // 5: -nsteps // 10]
+    tail = m[-nsteps // 10 :]
+    before = m[-nsteps // 5 : -nsteps // 10]
     drift = abs(tail.mean() - before.mean()) / tail.mean()
     assert drift < 5e-3, f"mass still drifting {drift:.2e} between the last deciles"
     assert m[-1] > 0
@@ -125,7 +133,8 @@ def test_plume_mass_plateaus():
 @pytest.mark.parametrize("kz_max", [1.0, 100.0])
 def test_plume_stays_positive_and_bounded(u, kz_max):
     """The stability matrix: across wind speeds and diffusivities, nothing may
-    go negative or grow without bound over a long run."""
+    go negative or grow without bound over a long run.
+    """
     nsteps = int(1.5 * transit_steps(u))
     r = evolve(nsteps, u=u, kz_max=kz_max)
     q = r["q"]
@@ -149,6 +158,7 @@ def test_faster_wind_carries_the_plume_further_per_step():
     outflow boundary, and the comparison stops meaning anything.
     """
     steps = 30  # u=10 reaches ~22 cells, u=2 only ~4
+
     def front(u):
         line = evolve(steps, u=u)["q"][:, SRC_J, SRC_K[1], 1]
         thr = line.max() * 0.05
@@ -170,6 +180,7 @@ def test_steady_state_burden_scales_inversely_with_wind():
     vertically before it leaves. That trap is why this test measures the
     burden rather than a point value.
     """
+
     def burden(u):
         r = evolve(int(3 * transit_steps(u)), u=u, history=True)
         return float(r["mass"][-1, 1])
@@ -181,7 +192,8 @@ def test_steady_state_burden_scales_inversely_with_wind():
 
 def test_stronger_diffusivity_spreads_the_plume_vertically():
     """Kz is the only vertical mixing here (w = 0), so a larger Kz must give a
-    broader vertical profile downwind of the source."""
+    broader vertical profile downwind of the source.
+    """
     steps = 240
     x = SRC_I + 12
 
@@ -200,7 +212,8 @@ def test_stronger_diffusivity_spreads_the_plume_vertically():
 
 def test_elevated_source_takes_longer_to_reach_the_ground():
     """The classic stack-plume behaviour: with the same Kz, a plume released
-    aloft needs longer to mix down than one released near the surface."""
+    aloft needs longer to mix down than one released near the surface.
+    """
     r = evolve(240, kz_max=20.0)
     q = r["q"]
     surface = NZ - 1
@@ -230,7 +243,8 @@ def test_source_injection_composes_with_mint():
     """The emission-as-a-separate-operator pattern these tests use: one
     ``mint`` call then an in-place add. Check the add lands where intended and
     that ``mint`` does not undo it, which the boundary restore would if the
-    source sat in a restored cell."""
+    source sat in a restored cell.
+    """
     grid, met, _, _ = build()
     q = jnp.zeros((NX, NY, NZ, 1), jnp.float64)
     q = q.at[SRC_I, SRC_J, SRC_K[1], 0].add(RATE)
@@ -247,7 +261,8 @@ def test_source_injection_composes_with_mint():
 def test_long_run_is_differentiable():
     """Ten forced steps, then a gradient of a scalar of the final state with
     respect to the source strength -- the shape an emission-sensitivity study
-    takes, and the reason the driver avoids ``lax.while_loop``."""
+    takes, and the reason the driver avoids ``lax.while_loop``.
+    """
     grid, met, _, _ = build()
     src = jnp.asarray(SRC_K)
     nt = len(SRC_K)
@@ -284,9 +299,7 @@ def test_substepping_removes_the_steady_state_jitter():
         def step(q):
             for _ in range(nsub):
                 q, _ = mint.mint(q, met, grid, DT / nsub, topk=TOPK)
-                q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(
-                    jnp.asarray(RATE / nsub, q.dtype)
-                )
+                q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(jnp.asarray(RATE / nsub, q.dtype))
             return q
 
         q = jnp.zeros((NX, NY, NZ, nt), jnp.float64)
@@ -295,8 +308,10 @@ def test_substepping_removes_the_steady_state_jitter():
         prev, amps = q, []
         for _ in range(20):
             q = step(q)
-            amps.append(float(np.abs(np.asarray(q) - np.asarray(prev)).max())
-                        / float(np.abs(np.asarray(q)).max()))
+            amps.append(
+                float(np.abs(np.asarray(q) - np.asarray(prev)).max())
+                / float(np.abs(np.asarray(q)).max())
+            )
             prev = q
         return float(np.mean(amps))
 

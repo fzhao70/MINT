@@ -30,7 +30,14 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from .face_value import clamp, default_unroll, extremum_flags, face_value, mass_change, upwind_bounds
+from .face_value import (
+    clamp,
+    default_unroll,
+    extremum_flags,
+    face_value,
+    mass_change,
+    upwind_bounds,
+)
 
 __all__ = ["advect1d"]
 
@@ -256,15 +263,14 @@ def _still_ends(u, n, flux_first, flux_last):
     vertical kernel, where the surface face makes this matter in every run.
     """
     zero = jnp.zeros_like(flux_first)
-    return (jnp.where(u[1] == 0, zero, flux_first),
-            jnp.where(u[n - 1] == 0, zero, flux_last))
-
+    return (jnp.where(u[1] == 0, zero, flux_first), jnp.where(u[n - 1] == 0, zero, flux_last))
 
 
 def _assert_partition(mask_fwd, mask_bwd):
     """Under ``jit`` this is a no-op; eagerly it checks the two sweeps'
     ownership masks are disjoint and exhaustive, which is the invariant the
-    whole two-scan decomposition rests on (the README's scheme summary)."""
+    whole two-scan decomposition rests on (the README's scheme summary).
+    """
     if isinstance(mask_fwd, jax.core.Tracer):
         return
     import numpy as np

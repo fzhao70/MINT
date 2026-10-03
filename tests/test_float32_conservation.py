@@ -36,11 +36,10 @@ def test_advect1d_still_end_faces_carry_no_flux(return_flux):
     n, b = 12, 5
     q = jnp.asarray(0.5 + rng.random((n, b)), jnp.float32)
     u = jnp.asarray(2.0 + 8.0 * rng.random((n + 1, b)), jnp.float32)
-    u = u.at[1].set(0.0).at[n - 1].set(0.0)          # both end faces still
+    u = u.at[1].set(0.0).at[n - 1].set(0.0)  # both end faces still
     ps = jnp.asarray(20.0 + rng.random((n, b)), jnp.float32)
     dx = jnp.full((n, b), 36000.0, jnp.float32)
-    _, _, flux = mint.advect1d(q, u, dx, ps, ps, ps, jnp.float32(DT),
-                             return_flux=return_flux)
+    _, _, flux = mint.advect1d(q, u, dx, ps, ps, ps, jnp.float32(DT), return_flux=return_flux)
     first, last = flux if not return_flux else (flux[0], flux[n - 2])
     assert np.all(np.asarray(first) == 0.0)
     assert np.all(np.asarray(last) == 0.0)
@@ -49,7 +48,8 @@ def test_advect1d_still_end_faces_carry_no_flux(return_flux):
 @pytest.mark.parametrize("return_flux", [True, False])
 def test_vadvct_surface_face_carries_no_flux(return_flux):
     """The surface face is still by construction; its flux must be exactly 0,
-    not the forward recurrence's float32 remainder."""
+    not the forward recurrence's float32 remainder.
+    """
     rng = np.random.default_rng(1)
     n, b = 10, 6
     q = jnp.asarray(0.5 + rng.random((n, b)), jnp.float32)
@@ -57,8 +57,7 @@ def test_vadvct_surface_face_carries_no_flux(return_flux):
     w = w.at[n].set(0.0)
     ps = jnp.asarray(20.0 + rng.random((n, b)), jnp.float32)
     dz = ps / ps.sum(0)
-    _, _, flux = mint.vadvct(q, w, dz, ps, ps, ps, jnp.float32(DT),
-                           return_flux=return_flux)
+    _, _, flux = mint.vadvct(q, w, dz, ps, ps, ps, jnp.float32(DT), return_flux=return_flux)
     last = flux[1] if not return_flux else flux[n - 1]
     assert np.all(np.asarray(last) == 0.0)
 
@@ -66,7 +65,8 @@ def test_vadvct_surface_face_carries_no_flux(return_flux):
 def _closed_met(nx, ny, nz, seed):
     """Random divergent winds with every boundary face of the swept block
     still: x faces 1 and nx-1, y faces 1 and ny-1, the face under the held
-    top layer, and (implicitly) the surface."""
+    top layer, and (implicitly) the surface.
+    """
     rng = np.random.default_rng(seed)
     f = rng.random
     ub = (f((nx + 1, ny, nz)) - 0.5) * 20
@@ -76,15 +76,17 @@ def _closed_met(nx, ny, nz, seed):
     vb[:, [0, 1, ny - 1, ny]] = 0.0
     wb[:, :, :2] = 0.0
     dp = 18 + 4 * f((nx, ny, nz))
-    return mint.AdvectionMet(ub=ub, vb=vb, wb=wb, dp=dp, psb=dp.sum(2),
-                           xmsf=0.95 + 0.1 * f((nx, ny)))
+    return mint.AdvectionMet(
+        ub=ub, vb=vb, wb=wb, dp=dp, psb=dp.sum(2), xmsf=0.95 + 0.1 * f((nx, ny))
+    )
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_default_split_conserves_a_closed_domain_like_float64(seed):
     """With no flux through any boundary face, ALPHA's line identities make
     ``sum(q1*tpsz/xmsf^2) == sum(q0*dp/xmsf^2)`` over the swept block. Before
-    the still-face fix the default split missed this by ~1e-9 per step."""
+    the still-face fix the default split missed this by ~1e-9 per step.
+    """
     nx, ny, nz, nt = 11, 9, 8, 3
     met = _closed_met(nx, ny, nz, seed)
     grid = mint.Grid(nx, ny, nz, dx=20000.0)
@@ -107,24 +109,27 @@ def _column_case(topk, kz_top, seed=0):
     nx, ny, nz, nt = 5, 4, 12, 2
     dp = np.linspace(40.0, 90.0, nz)
     dzq = np.geomspace(1800.0, 60.0, nz)
-    den = 2.5e25 * (dp / dzq) / (dp[-1] / dzq[-1])      # den*dzq proportional to dp
+    den = 2.5e25 * (dp / dzq) / (dp[-1] / dzq[-1])  # den*dzq proportional to dp
     kz = 60.0 * rng.random(nz)
     kz[:topk] = kz_top
-    full = lambda a: np.broadcast_to(a, (nx, ny, nz)).copy()
+
+    def full(a):
+        return np.broadcast_to(a, (nx, ny, nz)).copy()
+
     met = mint.DiffusionMet(dzq=full(dzq), xzb=full(kz), den=full(den))
     q = 0.5 + rng.random((nx, ny, nz, nt))
-    q[:, :, :topk, 1] = 0.0                              # tracer 1: empty top
+    q[:, :, :topk, 1] = 0.0  # tracer 1: empty top
     return met, jnp.asarray(q), dp
 
 
 @pytest.mark.parametrize("topk", [1, 2, 3])
 def test_float32_rescale_does_not_leak_into_the_held_top(topk):
-    """kz = 0 into the held layers: the kept layers must conserve exactly,
+    """Kz = 0 into the held layers: the kept layers must conserve exactly,
     whether or not the top holds tracer. The whole-column rescale missed by
-    ~5e-9 per step when it did."""
+    ~5e-9 per step when it did.
+    """
     met, q, dp = _column_case(topk, kz_top=0.0)
-    tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                    keep_from=topk)
+    tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, keep_from=topk)
     q1 = q + tend * DT
     w = dp[topk:][None, None, :, None]
     m0 = (np.asarray(q)[:, :, topk:] * w).sum((0, 1, 2))
@@ -134,15 +139,17 @@ def test_float32_rescale_does_not_leak_into_the_held_top(topk):
 
 @pytest.mark.parametrize("topk", [1, 2])
 def test_float32_keeps_the_genuine_top_sink(topk):
-    """kz > 0 into the held layers is a real sink (REAM discards what diffuses
+    """Kz > 0 into the held layers is a real sink (REAM discards what diffuses
     up). The float32 default must lose what float64 loses, to float32
-    accuracy in that exchange."""
+    accuracy in that exchange.
+    """
     met, q, dp = _column_case(topk, kz_top=15.0)
     w = dp[topk:][None, None, :, None]
     change = {}
     for name, dt in (("f32", None), ("f64", jnp.float64)):
-        tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64,
-                                        dtype=dt, keep_from=topk)
+        tend, _ = mint.vertical_diffusion(
+            q, met, DT, tendency_dtype=jnp.float64, dtype=dt, keep_from=topk
+        )
         q1 = q + tend * DT
         change[name] = ((np.asarray(q1) - np.asarray(q))[:, :, topk:] * w).sum((0, 1, 2))
     assert np.all(np.abs(change["f64"]) > 0)
@@ -169,11 +176,19 @@ def _tiny():
     nx, ny, nz = 6, 5, 6
     grid = mint.Grid(nx, ny, nz, dx=36000.0)
     dp = np.full((nx, ny, nz), 20.0)
-    adv = mint.AdvectionMet(ub=np.full((nx + 1, ny, nz), 3.0), vb=np.zeros((nx, ny + 1, nz)),
-                          wb=np.zeros((nx, ny, nz)), dp=dp, psb=dp.sum(2),
-                          xmsf=np.ones((nx, ny)))
-    dif = mint.DiffusionMet(dzq=np.full((nx, ny, nz), 300.0), xzb=np.full((nx, ny, nz), 5.0),
-                          den=np.full((nx, ny, nz), 2.5e25))
+    adv = mint.AdvectionMet(
+        ub=np.full((nx + 1, ny, nz), 3.0),
+        vb=np.zeros((nx, ny + 1, nz)),
+        wb=np.zeros((nx, ny, nz)),
+        dp=dp,
+        psb=dp.sum(2),
+        xmsf=np.ones((nx, ny)),
+    )
+    dif = mint.DiffusionMet(
+        dzq=np.full((nx, ny, nz), 300.0),
+        xzb=np.full((nx, ny, nz), 5.0),
+        den=np.full((nx, ny, nz), 2.5e25),
+    )
     return grid, mint.TransportMet(adv, dif), np.ones((nx, ny, nz, 2), np.float32), 1
 
 
@@ -185,7 +200,8 @@ def test_mint_state_defaults_to_float64():
 
 def test_mint_rejects_a_non_float64_state():
     """The precision floor (README, "Precision"): the state is float64 always.
-    A float32 q is promoted, but asking for a float32 or pass-through state raises."""
+    A float32 q is promoted, but asking for a float32 or pass-through state raises.
+    """
     grid, met, q, topk = _tiny()
     out, _ = mint.mint(q, met, grid, DT, topk=topk)
     assert out.dtype == jnp.float64
@@ -194,5 +210,3 @@ def test_mint_rejects_a_non_float64_state():
             mint.mint(q, met, grid, DT, topk=topk, state_dtype=bad)
     out3, _ = mint.advect3d(q, met.advection, grid, DT, topk=topk)
     assert out3.dtype == jnp.float64
-
-

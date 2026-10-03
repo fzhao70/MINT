@@ -32,15 +32,15 @@ import mint
 from mint import AdvectionMet, Grid, advect3d
 
 # --- case setup -------------------------------------------------------------
-N = 81            # horizontal cells (square domain)
-NZ = 5            # layers; the wind is horizontal so all layers are identical
-DX = 36000.0      # m, REAM's china_36km spacing
-DT = 300.0        # s, REAM's transport step
-NSTEPS = 640      # one full revolution
+N = 81  # horizontal cells (square domain)
+NZ = 5  # layers; the wind is horizontal so all layers are identical
+DX = 36000.0  # m, REAM's china_36km spacing
+DT = 300.0  # s, REAM's transport step
+NSTEPS = 640  # one full revolution
 FRAME_EVERY = 16  # -> 41 frames
-DP0 = 20.0        # mb, uniform layer thickness
-RADIUS = 22.0     # cells: the circle the shapes travel on
-SHAPE_R = 11.0    # cells: radius of each shape
+DP0 = 20.0  # mb, uniform layer thickness
+RADIUS = 22.0  # cells: the circle the shapes travel on
+SHAPE_R = 11.0  # cells: radius of each shape
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
@@ -142,8 +142,7 @@ def main():
     m1 = interior_mass(qf, grid)
 
     # --- correctness metrics ------------------------------------------------
-    print(f"ran {NSTEPS} steps in {elapsed:.2f} s "
-          f"({elapsed / NSTEPS * 1e3:.2f} ms/step)\n")
+    print(f"ran {NSTEPS} steps in {elapsed:.2f} s ({elapsed / NSTEPS * 1e3:.2f} ms/step)\n")
     print("--- exactness of the setup ---")
     print(f"  max |tpsz - dp|                 {worst_dp:.3e} mb   (wind is non-divergent)")
     print(f"  max alpha seen                  {worst_alpha:.6f}")
@@ -162,10 +161,14 @@ def main():
     # scheme preserves exactly, so it says nothing about diffusion. Measure the
     # smooth cone's peak separately -- that is what decays.
     box = cone_box
-    print(f"  cone peak retained              "
-          f"{qf[box].max() / qi[box].max():.4f}   (the smooth shape)")
-    print(f"  global peak retained            {qf.max() / qi.max():.4f}   "
-          f"(the cylinder plateau; monotone schemes hold this exactly)")
+    print(
+        f"  cone peak retained              "
+        f"{qf[box].max() / qi[box].max():.4f}   (the smooth shape)"
+    )
+    print(
+        f"  global peak retained            {qf.max() / qi.max():.4f}   "
+        f"(the cylinder plateau; monotone schemes hold this exactly)"
+    )
     print(f"  overshoot above initial max     {max(0.0, qf.max() - qi.max()):.3e}")
     print(f"  minimum value (must be >= 0)    {qf.min():.3e}")
 
@@ -174,6 +177,7 @@ def main():
 
 def _animate(frames, frame_steps, omega):
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation, PillowWriter
@@ -182,11 +186,11 @@ def _animate(frames, frame_steps, omega):
     fig, ax = plt.subplots(figsize=(5.2, 5.4), dpi=110)
     fig.patch.set_facecolor("white")
 
-    im = ax.imshow(frames[0].T, origin="lower", cmap="magma", vmin=0.0, vmax=1.0,
-                   interpolation="nearest")
+    im = ax.imshow(
+        frames[0].T, origin="lower", cmap="magma", vmin=0.0, vmax=1.0, interpolation="nearest"
+    )
     # the circle the shapes should travel on, for reference
-    ax.add_patch(plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.8,
-                            ls=":", alpha=0.55))
+    ax.add_patch(plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.8, ls=":", alpha=0.55))
     ax.plot([c], [c], "+", color="white", ms=6, alpha=0.6)
     ax.set_xlim(-0.5, N - 0.5)
     ax.set_ylim(-0.5, N - 0.5)
@@ -219,14 +223,18 @@ def _animate(frames, frame_steps, omega):
     fig2, axes = plt.subplots(1, len(picks), figsize=(3.0 * len(picks), 3.4), dpi=110)
     fig2.patch.set_facecolor("white")
     for axp, k in zip(axes, picks):
-        axp.imshow(frames[k].T, origin="lower", cmap="magma", vmin=0.0, vmax=1.0,
-                   interpolation="nearest")
-        axp.add_patch(plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.7,
-                                 ls=":", alpha=0.5))
+        axp.imshow(
+            frames[k].T, origin="lower", cmap="magma", vmin=0.0, vmax=1.0, interpolation="nearest"
+        )
+        axp.add_patch(
+            plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.7, ls=":", alpha=0.5)
+        )
         axp.set_title(f"{frame_steps[k] / NSTEPS:.2f} rev", fontsize=10)
-        axp.set_xticks([]); axp.set_yticks([])
-    fig2.suptitle("Surface level, solid-body rotation: cone (top) and slotted "
-                  "cylinder (bottom)", fontsize=11)
+        axp.set_xticks([])
+        axp.set_yticks([])
+    fig2.suptitle(
+        "Surface level, solid-body rotation: cone (top) and slotted cylinder (bottom)", fontsize=11
+    )
     fig2.tight_layout()
     mpath = os.path.join(OUT, "rotation_montage.png")
     fig2.savefig(mpath, bbox_inches="tight")

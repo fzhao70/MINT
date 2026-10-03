@@ -57,12 +57,25 @@ def default_unroll() -> int:
 def default_tridiag_unroll(n: int) -> int:
     """The ``unroll=None`` default of :func:`~mint.diffusion.tri_solve` for an ``n``-row
     system: all ``n`` rows on an accelerator when ``n <= TRIDIAG_FULL_UNROLL_MAX``, else
-    :data:`SCAN_UNROLL`; 1 on the CPU."""
+    :data:`SCAN_UNROLL`; 1 on the CPU.
+    """
     if jax.default_backend() == "cpu":
         return 1
     return int(n) if n <= TRIDIAG_FULL_UNROLL_MAX else SCAN_UNROLL
 
-__all__ = ["SCAN_UNROLL", "TRIDIAG_FULL_UNROLL_MAX", "default_unroll", "default_tridiag_unroll", "bracket", "clamp", "extremum_flags", "face_value", "mass_change", "upwind_bounds"]
+
+__all__ = [
+    "SCAN_UNROLL",
+    "TRIDIAG_FULL_UNROLL_MAX",
+    "bracket",
+    "clamp",
+    "default_tridiag_unroll",
+    "default_unroll",
+    "extremum_flags",
+    "face_value",
+    "mass_change",
+    "upwind_bounds",
+]
 
 
 def mass_change(qn, ps1, q0, ps0):

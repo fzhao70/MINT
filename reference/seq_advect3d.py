@@ -148,8 +148,8 @@ def advect_seq(q, ub, vb, wb, dp, psb, dx, xmsf, dt, topk, mw_ratio, ifhadv=True
     # per the task spec: double-precision dx*dx*100.0/9.8, cast down once.
     p2m = f(dx * dx * 100.0 / 9.8)
 
-    kbx1 = topk + 1   # KBx, 1-based (advection.cpp:456)
-    ke1 = nz          # KE = KX, 1-based (advection.cpp:457)
+    kbx1 = topk + 1  # KBx, 1-based (advection.cpp:456)
+    ke1 = nz  # KE = KX, 1-based (advection.cpp:457)
     kb1 = min(2, kbx1)  # KB1 (advection.cpp:691-692)
 
     xflux = np.zeros((nx, ny, nz), dtype=np.float32)
@@ -240,7 +240,9 @@ def advect_seq(q, ub, vb, wb, dp, psb, dx, xmsf, dt, topk, mw_ratio, ifhadv=True
             ps1_col = tpsx[:, j, k]
             xps_col = dp[:, j, k]
 
-            q_new, xem, xflx = run_case(True, dt32, q_col, u_col, dxx_col, ps0_col, ps1_col, xps_col)
+            q_new, xem, xflx = run_case(
+                True, dt32, q_col, u_col, dxx_col, ps0_col, ps1_col, xps_col
+            )
 
             xflx_scaled = np.array([f(v * fmwl) for v in xflx], dtype=np.float32)
             xflux[1:nx, j, k] = xflx_scaled
@@ -289,7 +291,9 @@ def advect_seq(q, ub, vb, wb, dp, psb, dx, xmsf, dt, topk, mw_ratio, ifhadv=True
             ps1_col = tpsy[i, :, k]
             yps_col = dp[i, :, k]
 
-            q_new, yem, yflx = run_case(True, dt32, q_col, v_col, dyy_col, ps0_col, ps1_col, yps_col)
+            q_new, yem, yflx = run_case(
+                True, dt32, q_col, v_col, dyy_col, ps0_col, ps1_col, yps_col
+            )
 
             yflx_scaled = np.array([f(v * fmwl) for v in yflx], dtype=np.float32)
             yflux[i, 1:ny, k] = yflx_scaled
@@ -343,8 +347,14 @@ def advect_seq(q, ub, vb, wb, dp, psb, dx, xmsf, dt, topk, mw_ratio, ifhadv=True
             psz1_col = tpsz[i, j, :].copy()
 
             q_new_p, zem, zflx_p = vadvct_seq(
-                dt32, _ones(q_col), _ones(w_col), _ones(dzz_col),
-                _ones(psz0_col), _ones(psz1_col), _ones(zps_col), kbx=kb1,
+                dt32,
+                _ones(q_col),
+                _ones(w_col),
+                _ones(dzz_col),
+                _ones(psz0_col),
+                _ones(psz1_col),
+                _ones(zps_col),
+                kbx=kb1,
             )
             q_new = q_new_p[1 : nz + 1]
 

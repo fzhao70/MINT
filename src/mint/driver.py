@@ -41,8 +41,8 @@ anyway.
 Transcribing that would mean shipping an infinite loop, so instead this driver
 takes a fixed ``nsub`` and reports the negatives it saw. A fixed sub-step count
 is also the differentiable choice: ``lax.while_loop`` has no transpose rule, so
-a data-dependent retry would have to go through the record-and-replay machinery
-from ``Chem_Solver`` Phase 5, and there is no point building that around a code
+a data-dependent retry would have to go through record-and-replay machinery like
+``smvgear``'s adjoint, and there is no point building that around a code
 path whose reference implementation cannot run.
 """
 
@@ -118,8 +118,10 @@ def boundary_from_field(q, grid, *, topk):
     q = jnp.asarray(q)
     nx, ny, _ = grid.shape
     return BoundaryValues(
-        south=q[:, 0], north=q[:, ny - 1],
-        west=q[0, :], east=q[nx - 1, :],
+        south=q[:, 0],
+        north=q[:, ny - 1],
+        west=q[0, :],
+        east=q[nx - 1, :],
         top=q[:, :, :topk],
     )
 
@@ -162,16 +164,16 @@ def apply_boundary(q, boundary, grid):
     ntop = None if boundary.top is None else jnp.shape(boundary.top)[2]
 
     want = {
-        "south": (nx, nz, nt), "north": (nx, nz, nt),
-        "west": (ny, nz, nt), "east": (ny, nz, nt),
+        "south": (nx, nz, nt),
+        "north": (nx, nz, nt),
+        "west": (ny, nz, nt),
+        "east": (ny, nz, nt),
         "top": (nx, ny, ntop, nt),
     }
     for name, shape in want.items():
         v = getattr(boundary, name)
         if v is not None and jnp.asarray(v).shape != shape:
-            raise ValueError(
-                f"boundary.{name} must have shape {shape}, got {jnp.asarray(v).shape}"
-            )
+            raise ValueError(f"boundary.{name} must have shape {shape}, got {jnp.asarray(v).shape}")
 
     if boundary.south is not None:
         q = q.at[:, 0].set(jnp.asarray(boundary.south, q.dtype))
@@ -218,11 +220,30 @@ class TransportDiagnostics(NamedTuple):
     min_after: object
 
 
-def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=True,
-         dtype=None, fluxes=False, accum_dtype=None, nstep_diffusion=None,
-         restore_boundaries=True, boundary=None, state_dtype=jnp.float64,
-         g_p2m=P2M_GRAVITY, area_weighted=True, g_flux=None,
-         unroll=None, nsub_vertical=1):
+def mint(
+    q,
+    met,
+    grid,
+    dt,
+    *,
+    topk,
+    nsub=1,
+    mw_ratio=None,
+    ifhadv=True,
+    idifu=True,
+    dtype=None,
+    fluxes=False,
+    accum_dtype=None,
+    nstep_diffusion=None,
+    restore_boundaries=True,
+    boundary=None,
+    state_dtype=jnp.float64,
+    g_p2m=P2M_GRAVITY,
+    area_weighted=True,
+    g_flux=None,
+    unroll=None,
+    nsub_vertical=1,
+):
     """One transport step for every tracer, REAM's ``MINT``.
 
     Parameters
@@ -296,9 +317,7 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
     """
     check_grid(grid, topk)
     if boundary is not None and boundary.top is not None and jnp.shape(boundary.top)[2] != topk:
-        raise ValueError(
-            f"boundary.top holds {jnp.shape(boundary.top)[2]} layers but topk={topk}"
-        )
+        raise ValueError(f"boundary.top holds {jnp.shape(boundary.top)[2]} layers but topk={topk}")
     _require_float64_state(state_dtype)
     q = jnp.asarray(q, jnp.float64)
     if q.ndim != 4:
@@ -336,9 +355,20 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
 
     for _ in range(nsub):
         q, adv = advect3d(
-            q, met.advection, grid, dt_sub, topk=topk, mw_ratio=mw_ratio, ifhadv=ifhadv,
-            accum_dtype=accum_dtype, fluxes=fluxes, dtype=dtype, g_p2m=g_p2m,
-            area_weighted=area_weighted, g_flux=g_flux, unroll=unroll,
+            q,
+            met.advection,
+            grid,
+            dt_sub,
+            topk=topk,
+            mw_ratio=mw_ratio,
+            ifhadv=ifhadv,
+            accum_dtype=accum_dtype,
+            fluxes=fluxes,
+            dtype=dtype,
+            g_p2m=g_p2m,
+            area_weighted=area_weighted,
+            g_flux=g_flux,
+            unroll=unroll,
             nsub_vertical=nsub_vertical,
         )
         adv_diags.append(adv)
@@ -353,9 +383,13 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
 
         if idifu:
             tendency, mass_rel = vertical_diffusion(
-                q, met.diffusion, dt_sub,
+                q,
+                met.diffusion,
+                dt_sub,
                 nstep=3 if nstep_diffusion is None else nstep_diffusion,
-                tendency_dtype=q.dtype, dtype=dtype, keep_from=keep_from,
+                tendency_dtype=q.dtype,
+                dtype=dtype,
+                keep_from=keep_from,
                 unroll=unroll,
             )
             mass_rels.append(mass_rel)
@@ -379,7 +413,8 @@ def mint(q, met, grid, dt, *, topk, nsub=1, mw_ratio=None, ifhadv=True, idifu=Tr
 
 def _require_float64_state(state_dtype):
     """The precision floor: the tracer state is float64, always (README,
-    "Precision"). Only the sweeps and the solve may drop to float32."""
+    "Precision"). Only the sweeps and the solve may drop to float32.
+    """
     if state_dtype is None or jnp.dtype(state_dtype) != jnp.dtype(jnp.float64):
         raise ValueError(
             f"state_dtype={state_dtype!r}: the tracer state must be float64. A float32 "
@@ -391,18 +426,22 @@ def _require_float64_state(state_dtype):
 
 def _boundary_values(q, grid, topk):
     """The cells ``MINT`` saves and restores: the outer rings in ``x`` and
-    ``y`` and the top ``topk`` layers (``mint.cpp:269-290``)."""
+    ``y`` and the top ``topk`` layers (``mint.cpp:269-290``).
+    """
     nx, ny, _ = grid.shape
     return (
-        q[:, 0], q[:, ny - 1],          # south and north rings
-        q[0, :], q[nx - 1, :],          # west and east rings
-        q[:, :, :topk],                 # top layers
+        q[:, 0],
+        q[:, ny - 1],  # south and north rings
+        q[0, :],
+        q[nx - 1, :],  # west and east rings
+        q[:, :, :topk],  # top layers
     )
 
 
 def _restore_boundaries(q, saved, grid, topk):
     """Put them back, in REAM's order: rings first, then the top layers, so a
-    cell in both wins as a top-layer value."""
+    cell in both wins as a top-layer value.
+    """
     nx, ny, _ = grid.shape
     south, north, west, east, top = saved
     q = q.at[:, 0].set(south).at[:, ny - 1].set(north)
