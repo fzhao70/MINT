@@ -1,7 +1,7 @@
 """mint: a differentiable, GPU-capable JAX port of REAM's tracer transport.
 
 See the README for the full design. This package enables float64
-in JAX at import time, matching ``chem_solver``, because the mass-conservation
+in JAX at import time, matching ``smvgear``, because the mass-conservation
 diagnostics are always accumulated in float64 even when the advection kernels
 themselves run in float32 the way REAM does (the README's Precision section).
 
@@ -10,16 +10,18 @@ sweeps and solves run in **float32** by default (:data:`WORK_DTYPE`). See
 the README section 2.1c -- a float32 state drifts systematically because a
 float32 operator breaks the exact cancellation the schemes conserve by.
 
-As of Phase T5 the implemented API is the batched Walcek (2000) kernels
+The API is the batched Walcek (2000) kernels
 ``advect1d`` (REAM ``ADVECT1D``) and ``vadvct`` (``VADVCT``), the
 tracer-independent ``pressure_pre_update``, the 3-D driver ``advect3d``
 (``ADVECT``), the implicit Kz vertical diffusion ``vertical_diffusion``
-(``TDIFFU_ZYZ``) with its ``diffuse_column``/``tri_solve`` internals, and the
+(``TDIFFU_ZYZ``) with its ``diffuse_column``/``tri_solve`` internals, the
 transport driver ``mint`` (``MINT``) that composes them in REAM's order, and
 ``adjust_winds`` (``ADJUV``/``ADJW``), which makes the winds mass-consistent
 and derives ``wb`` from continuity -- use it on any met that did not come out
 of REAM's own ``INTRDAT``.
-Chemistry coupling is Phase T6; convection, lightning and wet deposition T7.
+
+Chemistry, convection, lightning and wet deposition are outside this package
+(see ``smvgear`` and ``depconv``).
 """
 
 import jax

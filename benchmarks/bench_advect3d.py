@@ -30,7 +30,7 @@ DOMAINS = [
     ("d131x131", (131, 131, 35)),
     ("d245x236", (239, 230, 35)),
     ("d449x287", (449, 287, 35)),
-    ("target_300x200x50", (300, 200, 50)),  # Chem_Solver PLAN long-term target
+    ("target_300x200x50", (300, 200, 50)),  # long-term target grid
 ]  # fmt: skip
 
 

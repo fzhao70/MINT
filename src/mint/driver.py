@@ -41,8 +41,8 @@ anyway.
 Transcribing that would mean shipping an infinite loop, so instead this driver
 takes a fixed ``nsub`` and reports the negatives it saw. A fixed sub-step count
 is also the differentiable choice: ``lax.while_loop`` has no transpose rule, so
-a data-dependent retry would have to go through the record-and-replay machinery
-from ``Chem_Solver`` Phase 5, and there is no point building that around a code
+a data-dependent retry would have to go through record-and-replay machinery like
+``smvgear``'s adjoint, and there is no point building that around a code
 path whose reference implementation cannot run.
 """
 
