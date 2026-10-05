@@ -10,11 +10,12 @@ from .face_value import (
     default_unroll,
 )
 from .pressure import pressure_pre_update
-from .walcek_h import advect1d
+from .walcek_h import PERIODIC_HALO, advect1d
 from .walcek_v import vadvct
 
 __all__ = [
     "GRADUAL_WIDTH",
+    "PERIODIC_HALO",
     "SCAN_UNROLL",
     "TRIDIAG_FULL_UNROLL_MAX",
     "AdvectionDiagnostics",

@@ -99,6 +99,7 @@ ground disappears; see [Mass-consistent winds](#-mass-consistent-winds).
 - [The scheme, in brief](#-the-scheme-in-brief)
 - [Mass-consistent winds](#-mass-consistent-winds)
 - [Boundary conditions](#-boundary-conditions)
+  - [A grid around a latitude band: `periodic_x`](#a-grid-around-a-latitude-band-periodic_x)
 - [Precision: hand it a float64 state](#-precision-hand-it-a-float64-state)
 - [Evaluation](#-evaluation)
   - [Agreement with the REAM C++](#1-agreement-with-the-ream-c)
@@ -217,6 +218,7 @@ Any field may be `None`, which leaves that face as it is in `q`. See
 | `dt` | scalar | the step, REAM's `DT`; 300 s in REAM's configuration |
 | `mw_ratio` | `(nt,)` | REAM's `FMWL = MW/28.9`; it scales the flux diagnostics only and cancels out of `ALPHA` |
 | `diffuse_absolute_molec` | bool | `False` (default; `None` is the same): the Kz flux follows the mixing-ratio gradient, so a well-mixed column stays well mixed; a deliberate deviation from REAM ([Deviations](#-deviations-from-ream) item 8). `True`: REAM's diffusion of the absolute number of molecules per volume, bit for bit. **Keep it `False` unless you are testing against REAM.** |
+| `periodic_x` | bool | `False` (default): REAM's domain, boundary cells on all four sides. `True`: `x` is a ring, column `nx-1` beside column `0`, with no west and east boundary cells. For a grid that goes once around a latitude band; see [A grid around a latitude band](#a-grid-around-a-latitude-band-periodic_x). |
 
 ### Which cells transport actually updates
 
@@ -225,7 +227,8 @@ that move are `i = 1..nx-2` and `j = 1..ny-2`. The vertical range depends on
 the stage: horizontal sweeps cover `k = topk..nz-1`, the vertical sweep covers
 `k = 1..nz-1`, and the diffusion is applied over `k = topk-1..nz-1`. A useful
 domain therefore wants `nx, ny >= 5` or so, and `nz` comfortably above `topk`.
-The `Grid` constructor rejects the degenerate cases.
+The `Grid` constructor rejects the degenerate cases. With `periodic_x=True`
+no ring is held in `x` and every `i = 0..nx-1` moves.
 
 ---
 
@@ -470,6 +473,68 @@ numerical diffusion. With `v` exactly zero, the y sweep does nothing, so a
 plume stays one cell wide across the wind. That is why the plan-view and
 cross-wind panels of `plume_dashboard.gif` show a single ribbon. It is the
 model's behaviour, not a bug in the setup.
+
+### A grid around a latitude band: `periodic_x`
+
+A regional domain has a boundary on all four sides. A grid that goes once
+around a latitude band has none in `x`: its last column lies beside its first.
+`periodic_x=True` is that case. It is **off by default**, and with it off
+nothing in this package changes.
+
+```python
+adv = mint.adjust_winds(adv, grid, dpdt, periodic_x=True)
+bc  = mint.constant_boundary(grid, nt, background, topk=topk, periodic_x=True)
+q, diag = mint.mint(q, met, grid, dt, topk=topk, periodic_x=True, boundary=bc)
+```
+
+**The grid has to be Mercator.** This package takes one map factor for both
+horizontal directions, which holds on a conformal projection. A Lambert grid is
+a cone and cannot close on itself; Mercator is a cylinder and does, with
+`xmsf = cos(true latitude)/cos(latitude)`. The cells shrink towards the poles
+(to half at 60 degrees, to a third at 70), and the step is set by the poleward
+edge, so 60 to 65 degrees is the practical limit. A regular latitude-longitude
+grid needs two map factors and is not supported.
+
+What changes with the switch on:
+
+| | `periodic_x=False` (default) | `periodic_x=True` |
+|---|---|---|
+| columns `0` and `nx-1` | boundary cells, held | transported like any other |
+| `boundary.west`, `boundary.east` | Dirichlet values | must be `None` |
+| south, north, top | held | held, the same |
+| `ub`, shape `(nx+1, ny, nz)` | `ub[0]`, `ub[nx]` are the outer faces | `ub[0]` is the face between columns `nx-1` and `0`; `ub[nx]`, the same face, is not read |
+| `adjust_winds` | `u` and `v` each take half of a column's residual and push it out of the domain | `u` takes its half less the mean around the ring, `v` takes the rest |
+| `diag.tf[0]`, `diag.xflux[0]` | net flux through the ends; unset | zero; the flux through the seam |
+
+`xmsf`, `dp` and the other fields have to be continuous across the seam, as
+they are on a grid that really goes around.
+
+**How the x sweep closes the ring.** Walcek's sweep hands each cell's outflow
+to the next cell, so it needs a first cell, and a ring has none. The ring is
+swept as a line with 8 of its own cells copied onto each end
+(`mint.advection.PERIODIC_HALO`), and only the ring's cells are kept. The
+formulas are the line's. Each ring's tracer mass is then held exactly by the
+same line correction (`ALPHA`) that holds a line's, with no end flux. Measured
+on rough, blocky and smooth fields in eastward, westward and reversing winds
+(`tests/test_periodic.py`):
+
+| property | result |
+|---|---|
+| the copied cells are enough: 8, and even 3, against seven whole copies of the ring | equal to round-off (1e-13 in float64 sweeps) at Courant numbers below 1 |
+| the seam is nowhere: all inputs moved along the ring | the result moves with them, to round-off |
+| ring mass before the line correction | unchanged to 1e-13: what leaves the last cell is what enters the first |
+| a uniform field under consistent winds, map factor varying | within 4e-7 of uniform after 20 steps (float32 sweeps) |
+| one sweep, more than a few cells from the seam | the line's result, to round-off |
+
+Above a Courant number of 1, which the scheme does not support on any domain,
+3 copied cells are no longer enough and 8 still were in every case tried.
+
+`examples/03_periodic_band.py` releases five tracers on a Mercator band from
+60S to 60N in a meandering jet and follows them for 20 days. The ones in the
+jets go 1.6 to 1.9 times around, one of them released exactly on the seam; each
+keeps its mass to 1e-14 and a uniform sixth tracer stays uniform to 1e-15.
+
+![tracers going around a Mercator band](examples/output/band_montage.png)
 
 ---
 
@@ -1093,6 +1158,10 @@ avoids that entirely.
   fields to float32, and the sweep's result is scattered back as float64.
   JAX 0.11 warns about this (`FutureWarning`); a later release will make it an
   error. The default float64 state is unaffected.
+- **`periodic_x` is for a Mercator band.** One map factor serves both
+  horizontal directions, so a regular latitude-longitude grid is not
+  supported, and there is no pole
+  ([A grid around a latitude band](#a-grid-around-a-latitude-band-periodic_x)).
 - **GPU memory, not time, is the limit.** A 12 GB card fits about 64 million
   cell-tracers per `mint` call, so larger problems must be run in tracer
   chunks. Tracers are independent, so chunking is exact
@@ -1320,9 +1389,10 @@ Getting these wrong is the main way a port of this scheme fails.
 ```bash
 python examples/01_solid_body_rotation.py          # ~8 s
 python examples/02_plume_stability.py --steps 2000 # ~7 min, 9 configurations
+python examples/03_periodic_band.py                # ~1 min on a CPU
 ```
 
-Both write to `examples/output/`:
+They write to `examples/output/`:
 
 | file | what it shows |
 |---|---|
@@ -1332,9 +1402,10 @@ Both write to `examples/output/`:
 | `plume_stability.png` | convergence and mass history, all nine cases |
 | `plume_evolution.gif` | one plume developing from empty to steady state |
 | `plume_dashboard.gif` | **one large animation of everything**: the nine wind/diffusivity conditions, the three source heights, three slice directions (x-z, plan, cross-wind) and a live cursor on the convergence trace |
+| `band_circuit.gif`, `band_montage.png` | five tracers going around a Mercator latitude band with `periodic_x=True`, one released on the seam |
 | `plume_cases/plume_u<u>_kz<kz>.png` | a sheet per case: x-z and plan sections for all three source heights, plus that case's own convergence and mass history |
 
-Both scripts print quantitative metrics as well as plotting, so they double as
+The scripts print quantitative metrics as well as plotting, so they double as
 integration checks.
 
 ---
@@ -1344,12 +1415,13 @@ integration checks.
 ```
 MINT/
   src/mint/      the library
-  tests/                   1328 tests; pytest tests -q
+  tests/                   1468 tests; pytest tests -q
   reference/               C++ harnesses, case corpora, numpy oracles
   benchmarks/              bench_scaling.py, mass_conservation.py,
                            bench_advect3d.py, precision_drift_decomposition.py
     output/                benchmark CSVs and figures
-  examples/                01_solid_body_rotation.py, 02_plume_stability.py
+  examples/                01_solid_body_rotation.py, 02_plume_stability.py,
+                           03_periodic_band.py
     output/                figures and animations the examples write
 ```
 

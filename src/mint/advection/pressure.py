@@ -49,7 +49,7 @@ import jax.numpy as jnp
 __all__ = ["pressure_pre_update"]
 
 
-def pressure_pre_update(met, grid, dt, *, area_weighted=True):
+def pressure_pre_update(met, grid, dt, *, area_weighted=True, periodic_x=False):
     """Return ``(tpsx, tpsy, tpsz)``, each ``(nx, ny, nz)``.
 
     Parameters
@@ -60,6 +60,11 @@ def pressure_pre_update(met, grid, dt, *, area_weighted=True):
     area_weighted : bool
         ``True`` (default): the map-factor-consistent update matching the
         Walcek kernel (module docstring). ``False``: REAM's own ``TPSX``/``TPSY``.
+    periodic_x : bool
+        ``False`` (default): REAM's domain. ``True``: ``x`` is a ring, column ``nx-1`` beside
+        column ``0``; the three fields are then written on **every** ``x`` (and the interior
+        of ``y`` as before), ``ub[0]`` is the face between columns ``nx-1`` and ``0`` and
+        ``ub[nx]`` is not read. See :func:`~mint.mint`.
     """
     nx, ny, nz = grid.shape
     dp = jnp.asarray(met.dp)
@@ -76,11 +81,22 @@ def pressure_pre_update(met, grid, dt, *, area_weighted=True):
     don = (lambda d, x: d * x) if area_weighted else (lambda d, x: d / x)
     area = dxy * dxy if area_weighted else jnp.ones_like(dxy)
 
+    # The x range the fields are written on: REAM's interior, or the whole ring.
+    xs = slice(None) if periodic_x else slice(1, -1)
+
     # --- x: TPSX over interior x, interior y, all layers (advection.cpp:474)
-    dpds_r = jnp.where(ub[2:nx, :, :] > 0, don(dp[1:-1], dxy[1:-1]), don(dp[2:nx], dxy[2:nx]))
-    dpds_l = jnp.where(ub[1:-2, :, :] > 0, don(dp[0:-2], dxy[0:-2]), don(dp[1:-1], dxy[1:-1]))
-    tpsx_in = dp[1:-1] - dt * (ub[2:nx] * dpds_r - ub[1:-2] * dpds_l) / area[1:-1]
-    tpsx = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsx_in[:, 1:-1, :])
+    if periodic_x:
+        # Face i lies between cells i-1 and i; face 0 is the seam, with cell nx-1 on its left.
+        u = ub[:nx]
+        donor = don(dp, jnp.broadcast_to(dxy, dp.shape))
+        g_in = u * jnp.where(u > 0, jnp.roll(donor, 1, axis=0), donor)
+        tpsx_all = dp - dt * (jnp.roll(g_in, -1, axis=0) - g_in) / area
+        tpsx = jnp.zeros_like(dp).at[:, 1:-1, :].set(tpsx_all[:, 1:-1, :])
+    else:
+        dpds_r = jnp.where(ub[2:nx, :, :] > 0, don(dp[1:-1], dxy[1:-1]), don(dp[2:nx], dxy[2:nx]))
+        dpds_l = jnp.where(ub[1:-2, :, :] > 0, don(dp[0:-2], dxy[0:-2]), don(dp[1:-1], dxy[1:-1]))
+        tpsx_in = dp[1:-1] - dt * (ub[2:nx] * dpds_r - ub[1:-2] * dpds_l) / area[1:-1]
+        tpsx = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsx_in[:, 1:-1, :])
 
     # --- y: base is TPSX, fluxes from DP (advection.cpp:502)
     dpds_r = jnp.where(
@@ -90,12 +106,12 @@ def pressure_pre_update(met, grid, dt, *, area_weighted=True):
         vb[:, 1:-2, :] > 0, don(dp[:, 0:-2], dxy[:, 0:-2]), don(dp[:, 1:-1], dxy[:, 1:-1])
     )
     tpsy_in = tpsx[:, 1:-1] - dt * (vb[:, 2:ny] * dpds_r - vb[:, 1:-2] * dpds_l) / area[:, 1:-1]
-    tpsy = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsy_in[1:-1, :, :])
+    tpsy = jnp.zeros_like(dp).at[xs, 1:-1, :].set(tpsy_in[xs, :, :])
 
     # --- z: W = -WB with a zero face below the bottom layer, and the flux is
     # just W*PSB, so the divergence is (W[k+1] - W[k])*PSB (advection.cpp:525).
     w = jnp.concatenate([-wb, jnp.zeros_like(wb[:, :, :1])], axis=2)  # (nx, ny, nz+1)
     tpsz_in = tpsy - dt * (w[:, :, 1 : nz + 1] - w[:, :, 0:nz]) * psb[:, :, None]
-    tpsz = jnp.zeros_like(dp).at[1:-1, 1:-1, :].set(tpsz_in[1:-1, 1:-1, :])
+    tpsz = jnp.zeros_like(dp).at[xs, 1:-1, :].set(tpsz_in[xs, 1:-1, :])
 
     return tpsx, tpsy, tpsz

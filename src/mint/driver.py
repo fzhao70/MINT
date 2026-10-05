@@ -102,6 +102,9 @@ class BoundaryValues(NamedTuple):
     In REAM they come from monthly GEOS-Chem files, refreshed hourly by
     ``UPDBD`` (``tracers.cpp:4``); that reader is out of scope here, so
     supplying them is the driver's job.
+
+    With ``mint(..., periodic_x=True)`` there is no west and no east ring: both
+    must be ``None``, and ``south``, ``north`` and ``top`` are as above.
     """
 
     south: object = None
@@ -111,29 +114,31 @@ class BoundaryValues(NamedTuple):
     top: object = None
 
 
-def boundary_from_field(q, grid, *, topk):
+def boundary_from_field(q, grid, *, topk, periodic_x=False):
     """Extract a :class:`BoundaryValues` from a full ``(nx, ny, nz, nt)`` field.
 
     Useful when the boundary data arrives as a whole-domain array, which is how
-    REAM's boundary files are read.
+    REAM's boundary files are read. With ``periodic_x`` the west and east rings
+    are left ``None``, as :func:`mint` then requires.
     """
     q = jnp.asarray(q)
     nx, ny, _ = grid.shape
     return BoundaryValues(
         south=q[:, 0],
         north=q[:, ny - 1],
-        west=q[0, :],
-        east=q[nx - 1, :],
+        west=None if periodic_x else q[0, :],
+        east=None if periodic_x else q[nx - 1, :],
         top=q[:, :, :topk],
     )
 
 
-def constant_boundary(grid, ntracer, value=0.0, dtype=None, *, topk):
+def constant_boundary(grid, ntracer, value=0.0, dtype=None, *, topk, periodic_x=False):
     """A :class:`BoundaryValues` with one value everywhere.
 
     ``value`` may be a scalar or anything broadcastable to ``(ntracer,)``, so
     per-tracer background concentrations work. ``value = 0`` is the common
-    "nothing flows in" case.
+    "nothing flows in" case. With ``periodic_x`` the west and east rings are
+    left ``None``, as :func:`mint` then requires.
     """
     nx, ny, nz = grid.shape
     v = jnp.asarray(value, jnp.float64 if dtype is None else dtype)
@@ -144,8 +149,8 @@ def constant_boundary(grid, ntracer, value=0.0, dtype=None, *, topk):
     return BoundaryValues(
         south=jnp.broadcast_to(v, (nx, nz, ntracer)),
         north=jnp.broadcast_to(v, (nx, nz, ntracer)),
-        west=jnp.broadcast_to(v, (ny, nz, ntracer)),
-        east=jnp.broadcast_to(v, (ny, nz, ntracer)),
+        west=None if periodic_x else jnp.broadcast_to(v, (ny, nz, ntracer)),
+        east=None if periodic_x else jnp.broadcast_to(v, (ny, nz, ntracer)),
         top=jnp.broadcast_to(v, (nx, ny, topk, ntracer)),
     )
 
@@ -250,6 +255,9 @@ def mint(
     # against REAM, it does not keep a uniform mixing ratio uniform.
     diffuse_absolute_molec=False,
     extremum_width=None,
+    # Keep False for a REAM domain. True: x is a ring (a grid once around a latitude band), with
+    # no west and east boundary cells.
+    periodic_x=False,
 ):
     """One transport step for every tracer, REAM's ``MINT``.
 
@@ -307,6 +315,26 @@ def mint(
         cycling by 1e-3 of the peak per step, whatever ``nsub``) and makes the step continuous
         in ``q``. See :func:`~mint.advection.face_value.extremum_weights` and the README,
         "A steady-state jitter".
+    periodic_x : bool
+        ``False`` (default): REAM's domain, with boundary cells on all four sides. ``True``:
+        ``x`` is a ring, column ``nx-1`` is the neighbour of column ``0``, for a grid that goes
+        once around a latitude band (a Mercator grid has the one map factor this package
+        assumes; a Lambert grid cannot close on itself). Then:
+
+        * there are no west and east boundary cells. Every column is transported, tracer
+          leaving through the east side enters on the west, and ``boundary.west`` and
+          ``boundary.east`` must be ``None`` (:func:`constant_boundary` and
+          :func:`boundary_from_field` take the same switch);
+        * the south and north rings and the top ``topk`` layers are boundary cells as before;
+        * ``met.advection.ub`` keeps its shape ``(nx+1, ny, nz)``: ``ub[0]`` is the face
+          between columns ``nx-1`` and ``0``, and ``ub[nx]``, the same face, is not read.
+          ``xmsf``, ``dp`` and the other fields have to be continuous across that face;
+        * build the winds with ``adjust_winds(..., periodic_x=True)``.
+
+        The x sweep treats the ring as a line with a few of its own cells copied onto each
+        end (:data:`mint.advection.PERIODIC_HALO`); each ring's tracer mass is then held
+        exactly by the same line correction that holds a line's. See
+        :func:`~mint.advection.walcek_h.advect1d`.
     unroll : int
         ``lax.scan`` unroll factor of every sequential sweep (advection and the tridiagonal
         solve); ``None`` (default) is 9 on a GPU for the advection sweeps and the whole column
@@ -343,6 +371,13 @@ def mint(
     check_grid(grid, topk)
     if boundary is not None and boundary.top is not None and jnp.shape(boundary.top)[2] != topk:
         raise ValueError(f"boundary.top holds {jnp.shape(boundary.top)[2]} layers but topk={topk}")
+    if periodic_x and boundary is not None:
+        given = [name for name in ("west", "east") if getattr(boundary, name) is not None]
+        if given:
+            raise ValueError(
+                f"periodic_x=True has no west and east boundary, but boundary.{given[0]} is "
+                "set; leave both None (constant_boundary(..., periodic_x=True) does)"
+            )
     _require_float64_state(state_dtype)
     q = jnp.asarray(q, jnp.float64)
     if q.ndim != 4:
@@ -358,7 +393,7 @@ def mint(
         # cells, so applying them only at the end would advect last step's
         # boundary into the domain.
         q = apply_boundary(q, boundary, grid)
-    saved = _boundary_values(q, grid, topk) if restore_boundaries else None
+    saved = _boundary_values(q, grid, topk, periodic_x) if restore_boundaries else None
 
     # mint.cpp:306-313 -- floor before doing anything.
     q = jnp.maximum(q, jnp.asarray(FLOOR_ENTRY, q.dtype))
@@ -396,6 +431,7 @@ def mint(
             unroll=unroll,
             nsub_vertical=nsub_vertical,
             extremum_width=extremum_width,
+            periodic_x=periodic_x,
         )
         adv_diags.append(adv)
 
@@ -451,16 +487,17 @@ def _require_float64_state(state_dtype):
         )
 
 
-def _boundary_values(q, grid, topk):
+def _boundary_values(q, grid, topk, periodic_x=False):
     """The cells ``MINT`` saves and restores: the outer rings in ``x`` and
-    ``y`` and the top ``topk`` layers (``mint.cpp:269-290``).
+    ``y`` and the top ``topk`` layers (``mint.cpp:269-290``). A periodic ``x``
+    has no west and east ring; those two come back ``None``.
     """
     nx, ny, _ = grid.shape
     return (
         q[:, 0],
         q[:, ny - 1],  # south and north rings
-        q[0, :],
-        q[nx - 1, :],  # west and east rings
+        None if periodic_x else q[0, :],
+        None if periodic_x else q[nx - 1, :],  # west and east rings
         q[:, :, :topk],  # top layers
     )
 
@@ -472,5 +509,6 @@ def _restore_boundaries(q, saved, grid, topk):
     nx, ny, _ = grid.shape
     south, north, west, east, top = saved
     q = q.at[:, 0].set(south).at[:, ny - 1].set(north)
-    q = q.at[0, :].set(west).at[nx - 1, :].set(east)
+    if west is not None:
+        q = q.at[0, :].set(west).at[nx - 1, :].set(east)
     return q.at[:, :, :topk].set(top)
