@@ -43,7 +43,7 @@ from .walcek_h import _assert_partition
 __all__ = ["vadvct"]
 
 
-def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
+def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None, extremum_width=None):
     """One vertical Walcek sweep.
 
     Parameters
@@ -69,6 +69,12 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
         so the backward stack and the assembled array are never materialised.
     unroll : int
         ``lax.scan`` unroll factor, as in :func:`~mint.advection.walcek_h.advect1d`.
+    extremum_width : float, optional
+        ``None`` (default): Walcek's yes/no near-extremum rule, REAM's, bit for bit. A number
+        (:data:`~mint.GRADUAL_WIDTH`, 0.25, is the tested one): the gradual rule of
+        :func:`~mint.advection.face_value.extremum_weights`, which removes the steady-state
+        jitter of a standing maximum (here the fake zero layer below the
+        surface is the surface cell's lower neighbour, as it is for the flag) and the round-off flicker beside a uniform background.
 
     Returns
     -------
@@ -97,7 +103,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None):
     # The fake zero-concentration layer below the bottom cell, C Q0(KDP).
     q_ext = jnp.concatenate([q, jnp.zeros_like(q[:1])], axis=0)
 
-    imxmn = extremum_flags(q_ext, first, last)
+    imxmn = extremum_flags(q_ext, first, last, extremum_width)
     vcmax, vcmin = upwind_bounds(q_ext, w, first, last)
 
     # ---------------------------------------------------------------- forward

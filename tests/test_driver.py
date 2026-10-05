@@ -51,22 +51,37 @@ def case(nx=13, ny=12, nz=9, nt=3, topk=3, seed=0, calm=False):
 # ------------------------------------------------------------ stage composition
 
 
-def test_matches_the_stages_composed_by_hand():
+@pytest.mark.parametrize("mixing_ratio", [False, True], ids=["ream", "mixing-ratio"])
+def test_matches_the_stages_composed_by_hand(mixing_ratio):
     """``mint`` must equal advect -> floor -> diffuse+apply, bit for bit, over
-    exactly REAM's ranges (``mint.cpp:369-410``).
+    exactly REAM's ranges (``mint.cpp:369-410``): with REAM's own Kz diffusion
+    (``diffuse_absolute_molec=True``) and with the default mixing-ratio form.
     """
     grid, met, q0, topk = case()
     nz = grid.nz
     ka = slice(topk - 1, nz)  # C K = TOPK..KX
 
-    got, _ = mint.mint(q0, met, grid, DT, topk=topk, restore_boundaries=False)
+    got, _ = mint.mint(
+        q0,
+        met,
+        grid,
+        DT,
+        topk=topk,
+        restore_boundaries=False,
+        diffuse_absolute_molec=not mixing_ratio,
+    )
 
     q = jnp.maximum(jnp.asarray(q0), FLOOR_ENTRY)
     q, _ = mint.advect3d(q, met.advection, grid, jnp.asarray(DT, q.dtype), topk=topk, fluxes=False)
     q = q.at[:, :, ka, :].set(jnp.where(q[:, :, ka, :] < 0, FLOOR_ADVECTED, q[:, :, ka, :]))
     # The float32 solve's mass rescale is confined to the transported interior.
     tend, _ = mint.vertical_diffusion(
-        q, met.diffusion, jnp.asarray(DT, q.dtype), tendency_dtype=q.dtype, keep_from=topk
+        q,
+        met.diffusion,
+        jnp.asarray(DT, q.dtype),
+        tendency_dtype=q.dtype,
+        keep_from=topk,
+        absolute_molec=not mixing_ratio,
     )
     q = q.at[:, :, ka, :].set(q[:, :, ka, :] + tend[:, :, ka, :] * DT)
 
@@ -648,4 +663,50 @@ def test_reverse_mode_works_with_nsub_vertical():
         return jnp.sum(out**2)
 
     g = jax.grad(objective)(jnp.asarray(q0))
+    assert np.all(np.isfinite(np.asarray(g))) and float(jnp.abs(g).max()) > 0
+
+
+# ------------------------------------------------ mixing-ratio form of the Kz
+
+
+def test_diffusion_defaults_to_the_mixing_ratio_form_and_keeps_a_uniform_field():
+    """``diffuse_absolute_molec`` reaches the Kz solve and nothing else.
+
+    Off (the default, a deliberate deviation from REAM; ``None`` is the same) the
+    Kz flux follows the mixing ratio; on is REAM's scheme, the diffusion of the
+    absolute number of molecules per volume. In a calm column with Kz and a density
+    that falls with height, REAM's form pulls a uniform mixing ratio apart (the
+    surface loses to the thinner air above); the default leaves it alone,
+    exactly in float64 and to round-off with the default float32 sweeps and
+    solve.
+    """
+    grid, met, q0, topk = case()
+    a, _ = mint.mint(q0, met, grid, DT, topk=topk)
+    b, d = mint.mint(q0, met, grid, DT, topk=topk, diffuse_absolute_molec=False)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    n, _ = mint.mint(q0, met, grid, DT, topk=topk, diffuse_absolute_molec=None)
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(n))
+    assert int(np.asarray(d.n_negative_diffusion).sum()) == 0
+    c, _ = mint.mint(q0, met, grid, DT, topk=topk, diffuse_absolute_molec=True)
+    assert np.all(np.isfinite(np.asarray(c)))
+    assert np.abs(np.asarray(c) - np.asarray(a)).max() > 1e-4, "the switch changed nothing"
+
+    grid, met, _, topk = case(calm=True)
+    xzb = np.zeros(grid.shape)
+    xzb[:, :, -4:] = 60.0
+    met = met._replace(diffusion=met.diffusion._replace(xzb=xzb))
+    q = np.full((*grid.shape, 1), 2.0e-7)
+    kw = dict(topk=topk, restore_boundaries=False)
+
+    ream = mint.mint(q, met, grid, DT, dtype=jnp.float64, diffuse_absolute_molec=True, **kw)[0]
+    ream = np.asarray(ream) / 2.0e-7
+    assert ream[:, :, -1].max() < 1 - 1e-3, "REAM's form should lower the surface mixing ratio"
+
+    exact = np.asarray(mint.mint(q, met, grid, DT, dtype=jnp.float64, **kw)[0])
+    np.testing.assert_allclose(exact / 2.0e-7, 1.0, rtol=1e-12, atol=0.0)
+    default = np.asarray(mint.mint(q, met, grid, DT, **kw)[0])
+    np.testing.assert_allclose(default / 2.0e-7, 1.0, rtol=1e-5, atol=0.0)
+
+    # reverse mode goes through the default form
+    g = jax.grad(lambda q_: jnp.sum(mint.mint(q_, met, grid, DT, **kw)[0] ** 2))(jnp.asarray(q))
     assert np.all(np.isfinite(np.asarray(g))) and float(jnp.abs(g).max()) > 0

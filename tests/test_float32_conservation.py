@@ -14,10 +14,16 @@ one-year run in ``benchmarks/mass_conservation.py``:
   layers carried an unbalanced remainder whenever the top held tracer.
 
 And the state itself now defaults to float64 in ``mint``.
+
+The Kz diffusion has two forms (``mint.diffusion``): the default, whose flux
+follows the mixing ratio, and REAM's, which diffuses the number density. Both
+conserve each column's ``sum(q*den*dzq)``, and every diffusion test here runs
+for both.
 """
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -122,14 +128,20 @@ def _column_case(topk, kz_top, seed=0):
     return met, jnp.asarray(q), dp
 
 
+FORMS = pytest.mark.parametrize("mixing_ratio", [True, False], ids=["mixing-ratio", "ream"])
+
+
+@FORMS
 @pytest.mark.parametrize("topk", [1, 2, 3])
-def test_float32_rescale_does_not_leak_into_the_held_top(topk):
+def test_float32_rescale_does_not_leak_into_the_held_top(topk, mixing_ratio):
     """Kz = 0 into the held layers: the kept layers must conserve exactly,
     whether or not the top holds tracer. The whole-column rescale missed by
     ~5e-9 per step when it did.
     """
     met, q, dp = _column_case(topk, kz_top=0.0)
-    tend, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, keep_from=topk)
+    tend, _ = mint.vertical_diffusion(
+        q, met, DT, tendency_dtype=jnp.float64, keep_from=topk, absolute_molec=not mixing_ratio
+    )
     q1 = q + tend * DT
     w = dp[topk:][None, None, :, None]
     m0 = (np.asarray(q)[:, :, topk:] * w).sum((0, 1, 2))
@@ -137,8 +149,9 @@ def test_float32_rescale_does_not_leak_into_the_held_top(topk):
     np.testing.assert_allclose(m1, m0, rtol=1e-13, atol=0)
 
 
+@FORMS
 @pytest.mark.parametrize("topk", [1, 2])
-def test_float32_keeps_the_genuine_top_sink(topk):
+def test_float32_keeps_the_genuine_top_sink(topk, mixing_ratio):
     """Kz > 0 into the held layers is a real sink (REAM discards what diffuses
     up). The float32 default must lose what float64 loses, to float32
     accuracy in that exchange.
@@ -148,7 +161,13 @@ def test_float32_keeps_the_genuine_top_sink(topk):
     change = {}
     for name, dt in (("f32", None), ("f64", jnp.float64)):
         tend, _ = mint.vertical_diffusion(
-            q, met, DT, tendency_dtype=jnp.float64, dtype=dt, keep_from=topk
+            q,
+            met,
+            DT,
+            tendency_dtype=jnp.float64,
+            dtype=dt,
+            keep_from=topk,
+            absolute_molec=not mixing_ratio,
         )
         q1 = q + tend * DT
         change[name] = ((np.asarray(q1) - np.asarray(q))[:, :, topk:] * w).sum((0, 1, 2))
@@ -156,11 +175,110 @@ def test_float32_keeps_the_genuine_top_sink(topk):
     np.testing.assert_allclose(change["f32"], change["f64"], rtol=1e-5)
 
 
-def test_keep_from_zero_is_the_whole_column_rescale():
+@FORMS
+def test_keep_from_zero_is_the_whole_column_rescale(mixing_ratio):
     met, q, _ = _column_case(2, kz_top=0.0)
-    a, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64)
-    b, _ = mint.vertical_diffusion(q, met, DT, tendency_dtype=jnp.float64, keep_from=0)
+    kw = dict(tendency_dtype=jnp.float64, absolute_molec=not mixing_ratio)
+    a, _ = mint.vertical_diffusion(q, met, DT, **kw)
+    b, _ = mint.vertical_diffusion(q, met, DT, keep_from=0, **kw)
     np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@FORMS
+@pytest.mark.parametrize("dtype", [None, jnp.float64], ids=["float32-solve", "float64-solve"])
+def test_whole_column_mass_is_conserved_in_both_forms(dtype, mixing_ratio):
+    """``sum(q*den*dzq)`` of every column, unchanged by one call: by the matrix
+    in a float64 solve, by the rescale in the default float32 one. Kz reaches
+    into every layer here, so nothing hides behind a still interface.
+    """
+    met, q, _ = _column_case(2, kz_top=15.0)
+    tend, rel = mint.vertical_diffusion(
+        q, met, DT, tendency_dtype=jnp.float64, dtype=dtype, absolute_molec=not mixing_ratio
+    )
+    q1 = np.asarray(q) + np.asarray(tend) * DT
+    assert np.abs(q1 - np.asarray(q)).max() > 1e-3, "the columns should have mixed"
+    w = (np.asarray(met.den) * np.asarray(met.dzq))[..., None]
+    m0 = (np.asarray(q) * w).sum(2)
+    m1 = (q1 * w).sum(2)
+    np.testing.assert_allclose(m1, m0, rtol=1e-13, atol=0)
+    # the solve's own error, before any rescale: round-off of its precision
+    worst = np.abs(np.asarray(rel)).max()
+    assert worst < (1e-13 if dtype is not None else 1e-5)
+
+
+@FORMS
+@pytest.mark.parametrize("topk", [1, 3])
+def test_kept_layers_budget_closes_with_the_exchange_in_float64(topk, mixing_ratio):
+    """Kz > 0 into the held layers, float64 solve, one sub-cycle: the kept
+    layers change by exactly the flux across the interface above them, in the
+    form that is being solved -- ``dt*kz*(C[k-1] - C[k])/delh`` for REAM's,
+    ``dt*kz*rho*(q[k-1] - q[k])/delh`` for the mixing-ratio form -- and the
+    whole column's mass does not change at all.
+    """
+    met, q, _ = _column_case(topk, kz_top=15.0)
+    tend, rel = mint.vertical_diffusion(
+        q,
+        met,
+        DT,
+        nstep=1,
+        tendency_dtype=jnp.float64,
+        dtype=jnp.float64,
+        keep_from=topk,
+        absolute_molec=not mixing_ratio,
+    )
+    q0 = np.asarray(q)
+    q1 = q0 + np.asarray(tend) * DT
+    den, dzq, kz = (np.asarray(a)[..., None] for a in (met.den, met.dzq, met.xzb))
+    w = den * dzq
+    k = topk
+    delh = (dzq[:, :, k - 1] + dzq[:, :, k]) / 2.0
+    if mixing_ratio:
+        rho = (den[:, :, k - 1] + den[:, :, k]) / 2.0
+        flux = DT * kz[:, :, k - 1] * rho * (q1[:, :, k - 1] - q1[:, :, k]) / delh
+    else:
+        c1 = q1 * den
+        flux = DT * kz[:, :, k - 1] * (c1[:, :, k - 1] - c1[:, :, k]) / delh
+    m0 = (q0 * w)[:, :, k:].sum(2)
+    m1 = (q1 * w)[:, :, k:].sum(2)
+    assert np.abs(flux).max() > 1e-6 * m0.max(), "the fixture should exchange a visible amount"
+    np.testing.assert_allclose(m1 - m0, flux, rtol=1e-9, atol=1e-13 * m0.max())
+    assert np.abs(np.asarray(rel)).max() < 1e-13
+    np.testing.assert_allclose((q1 * w).sum(2), (q0 * w).sum(2), rtol=1e-13, atol=0)
+
+
+@FORMS
+def test_float32_diffusion_does_not_drift_over_many_steps(mixing_ratio):
+    """The drift this file exists for was systematic: the same float32 matrix
+    every step, the same sign of error, linear growth (3e-8 per step unrescaled).
+    600 steps of the default float32 solve on a float64 state, the held top
+    isolated by Kz = 0: the kept layers' mass must stay where it started.
+    """
+    topk = 2
+    met, q, dp = _column_case(topk, kz_top=0.0)
+    w = dp[topk:][None, None, :, None]
+
+    @jax.jit
+    def run(q):
+        def one(q, _):
+            tend, _ = mint.vertical_diffusion(
+                q,
+                met,
+                DT,
+                tendency_dtype=jnp.float64,
+                keep_from=topk,
+                absolute_molec=not mixing_ratio,
+            )
+            # as ``mint`` does: apply over k = topk-1.., then restore the held top
+            new = q.at[:, :, topk - 1 :, :].add(tend[:, :, topk - 1 :, :] * DT)
+            return new.at[:, :, :topk, :].set(q[:, :, :topk, :]), None
+
+        return jax.lax.scan(one, q, None, length=600)[0]
+
+    q1 = np.asarray(run(q))
+    assert np.abs(q1 - np.asarray(q))[:, :, topk:].max() > 1e-2, "the columns should have mixed"
+    m0 = (np.asarray(q)[:, :, topk:] * w).sum(2)  # every column and tracer on its own
+    m1 = (q1[:, :, topk:] * w).sum(2)
+    np.testing.assert_allclose(m1, m0, rtol=1e-13, atol=0)
 
 
 def test_keep_from_is_validated():

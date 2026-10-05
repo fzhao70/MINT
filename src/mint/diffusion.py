@@ -12,13 +12,30 @@ Three layers, mirroring the C:
   mixing ratio to number density, runs every column, and returns a
   **tendency**, not an updated field.
 
+**What is diffused, and a deliberate deviation from REAM.** REAM diffuses the
+number density ``C = q * den``: ``dC/dt = d/dz(K dC/dz)``. Its steady state is
+a uniform ``C``, so a uniform mixing ratio is *not* kept: over a mixed layer
+1 km deep the surface mixing ratio ends about 5% below the layer mean, because
+the air thins with height. :func:`vertical_diffusion` and :func:`~mint.mint`
+therefore default to the usual form, with the turbulent flux proportional to
+the gradient of the mixing ratio,
+
+    d(C h)/dt = F(above) - F(below),   F = K * den_interface * (q_upper - q_lower) / delh,
+
+which conserves ``sum(C*h)`` in the same way and has the uniform mixing ratio
+as an exact fixed point. REAM's own form is one switch away:
+``vertical_diffusion(..., absolute_molec=True)``, ``mint(...,
+diffuse_absolute_molec=True)``. :func:`diffuse_column` is the port of
+``TDIFFU_1D`` itself and stays REAM's form unless it is given ``den``; that is
+the function the C++ reference corpus is checked against.
+
 Layer ordering is REAM's: index 0 is the model top, index ``nz-1`` the
 surface. ``kz[k]`` is the diffusivity at the interface between layers ``k``
 and ``k+1``, so ``kz[nz-1]`` is never read.
 
 **The scheme is exactly conservative**, which is worth knowing because REAM
 only checks it at runtime and aborts on failure. Writing the implicit matrix
-in the original layer order, row ``k`` is
+in the original layer order, row ``k`` of REAM's form is
 
     1 + a_up[k] + a_dn[k]   on the diagonal,
     -a_up[k]                coupling to layer k-1,
@@ -30,8 +47,14 @@ telescope: ``h[j]`` times the diagonal, plus ``h[j-1]`` times the coupling
 from above, plus ``h[j+1]`` times the coupling from below, leaves exactly
 ``h[j]`` because each ``h`` cancels against the ``1/h`` in its own
 coefficient. So ``sum(C*h)`` is invariant to round-off, and the row sums
-being 1 means a constant profile is an exact fixed point. Both are asserted
-in ``tests/test_diffusion.py`` rather than left to a runtime warning.
+being 1 means a constant profile is an exact fixed point. In the
+mixing-ratio form the own terms carry ``rho/den[k]`` and the couplings
+``rho/den[k-1]``, ``rho/den[k+1]`` (``rho`` the interface density); since
+``h[k]*a_up[k] = h[k-1]*a_dn[k-1]`` still holds, the same column sums
+telescope to ``h[j]`` and ``sum(C*h)`` is conserved in exactly the same way,
+while the fixed point becomes ``C`` proportional to ``den``. All of this is
+asserted in ``tests/test_diffusion.py`` and
+``tests/test_float32_conservation.py`` rather than left to a runtime warning.
 
 **Precision default differs from REAM deliberately.** REAM runs this in
 float64 (``dvec1`` throughout, ``TDIFFU_1D``'s arguments included); the solve
@@ -165,6 +188,7 @@ def diffuse_column(
     conserve_mass=None,
     keep_from=0,
     unroll=None,
+    den=None,
 ):
     """Backward-Euler Kz diffusion of a column, REAM's ``TDIFFU_1D``.
 
@@ -236,6 +260,15 @@ def diffuse_column(
         zero there it is exactly zero, so the kept layers conserve to float64;
         with ``kz`` nonzero REAM's genuine top-boundary sink is kept, to
         float32 accuracy in the flux.
+    den : ``(n, ...)``, optional
+        Air density of every layer (any unit; only ratios are used). Not given
+        (default): REAM's ``TDIFFU_1D``, the flux follows the gradient of ``C``. Given
+        (as :func:`vertical_diffusion` does by default):
+        the flux across an interface is ``K * den_interface * (C/den above -
+        C/den below) / delh`` with ``den_interface`` the mean of the two layers,
+        so a column with ``C`` proportional to ``den`` (a uniform mixing ratio)
+        is an exact fixed point. ``sum(C*layerh)`` is conserved either way: each
+        interface's flux leaves one layer and enters the other.
 
     Returns
     -------
@@ -289,14 +322,30 @@ def diffuse_column(
     a_dn = delt * kz[:-1] / layerh_w[:-1] / delh
 
     zero = jnp.zeros_like(a_up[:1])
-    diag_fwd = 1.0 + jnp.concatenate([zero, a_up]) + jnp.concatenate([a_dn, zero])
+    if den is None:
+        # REAM: every coupling acts on C itself.
+        up_own = up_other = a_up
+        dn_own = dn_other = a_dn
+    else:
+        # Mixing-ratio form. Interface i lies between layers i and i+1 and has
+        # density rho_i = (den[i] + den[i+1])/2. The flux K*rho_i*(C[i]/den[i] -
+        # C[i+1]/den[i+1])/delh puts rho_i/den[own] on a layer's diagonal and
+        # rho_i/den[other] on its coupling to the neighbour; h[k]*a_up[k] =
+        # h[k-1]*a_dn[k-1] as before, so the thickness-weighted column sums
+        # still telescope to h (conservation), and C = den solves every row
+        # exactly (a uniform mixing ratio does not move).
+        den_w = jnp.asarray(den, work)
+        rho = (den_w[1:] + den_w[:-1]) / 2.0
+        up_own, up_other = a_up * rho / den_w[1:], a_up * rho / den_w[:-1]
+        dn_own, dn_other = a_dn * rho / den_w[:-1], a_dn * rho / den_w[1:]
+    diag_fwd = 1.0 + jnp.concatenate([zero, up_own]) + jnp.concatenate([dn_own, zero])
 
     # The C flips the column before solving ("flip the layer to make it
     # straight-forward", mint.cpp:113), so the elimination runs from the
     # surface upwards. Reproduced, because Thomas is exact only up to round-off
     # and the direction sets which round-off you get.
-    above = -a_up[::-1]
-    below = -a_dn[::-1]
+    above = -up_other[::-1]
+    below = -dn_other[::-1]
     diag = diag_fwd[::-1]
 
     # Mass sums always accumulate in float64, even when the solve is float32:
@@ -313,6 +362,12 @@ def diffuse_column(
             * jnp.asarray(kz_hi[kf - 1], hi)
             / ((hj[kf] + hj[kf - 1]) / 2.0)
         )
+        if den is not None:
+            # The same interface flux in the mixing-ratio form:
+            # coef*rho*(C[kf-1]/den[kf-1] - C[kf]/den[kf]).
+            den_hi = jnp.asarray(den, hi)
+            coef = coef * (den_hi[kf] + den_hi[kf - 1]) / 2.0
+            den_above, den_kept = den_hi[kf - 1], den_hi[kf]
         exchange = jnp.zeros(cinit.shape[1:], hi)
 
     # When the solve is narrower than the state, its result is used as an
@@ -337,7 +392,11 @@ def diffuse_column(
         rhs = tri_solve(above, below, diag, rhs, unroll=unroll)
         if kf > 0:
             # layer k sits at n-1-k in the flipped solution
-            exchange = exchange + coef * (widen(rhs[n - kf], kf - 1) - widen(rhs[n - 1 - kf], kf))
+            c_above, c_kept = widen(rhs[n - kf], kf - 1), widen(rhs[n - 1 - kf], kf)
+            if den is None:
+                exchange = exchange + coef * (c_above - c_kept)
+            else:
+                exchange = exchange + coef * (c_above / den_above - c_kept / den_kept)
     sol = rhs[::-1]
     if split:
         cfinal = jnp.asarray(cinit, state) + jnp.asarray(sol - cinit_w, state)
@@ -375,8 +434,16 @@ def vertical_diffusion(
     conserve_mass=None,
     keep_from=0,
     unroll=None,
+    # Keep False (None means the same): the flux then follows the gradient of the mixing ratio.
+    # True is REAM's diffusion of the absolute number of molecules per volume, for tests
+    # against REAM only.
+    absolute_molec=False,
 ):
-    """REAM's ``TDIFFU_ZYZ``: the Kz diffusion tendency for every column.
+    """The Kz diffusion tendency for every column, after REAM's ``TDIFFU_ZYZ``.
+
+    By default the flux follows the gradient of the mixing ratio, which is a
+    deliberate deviation from REAM (module docstring); ``absolute_molec=True``
+    is ``TDIFFU_ZYZ`` itself.
 
     Parameters
     ----------
@@ -406,6 +473,12 @@ def vertical_diffusion(
         :func:`diffuse_column`, which then rescales only layers
         ``keep_from..``. :func:`~mint.mint` passes ``topk``,
         the first layer its boundary restore does not overwrite.
+    absolute_molec : bool, optional
+        **Keep it False unless you are testing against REAM.** False (default; ``None`` is
+        the same): the flux follows the gradient of the mixing ratio (module docstring), so a
+        uniform mixing ratio stays uniform. True: REAM's scheme, the absolute number of
+        molecules per volume is diffused and a uniform mixing ratio drifts toward a uniform
+        number density. ``sum(q*den*dzq)`` of a column is conserved either way.
 
     Returns
     -------
@@ -451,6 +524,7 @@ def vertical_diffusion(
         conserve_mass=conserve_mass,
         keep_from=keep_from,
         unroll=unroll,
+        den=None if absolute_molec else den_k,
     )
     mr1 = cfinal / den_k
 

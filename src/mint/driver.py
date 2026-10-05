@@ -15,7 +15,9 @@ What one call does, in order:
    negatives at ``1e-20`` over ``k = topk-1 ..`` (C ``K = TOPK..KX``,
    ``mint.cpp:369-380``), then the Kz diffusion tendency applied over the same
    range for **every** column including the lateral boundaries
-   (``mint.cpp:400-410``).
+   (``mint.cpp:400-410``). By default the diffusion acts on the mixing ratio,
+   a deliberate deviation from REAM, which diffuses the number density;
+   ``diffuse_absolute_molec=True`` is REAM's form (see :mod:`mint.diffusion`).
 4. Restore the saved boundary values (``mint.cpp:656-681``).
 
 Note the three different vertical ranges, all reproduced: the horizontal
@@ -243,6 +245,11 @@ def mint(
     g_flux=None,
     unroll=None,
     nsub_vertical=1,
+    # Keep False (None means the same): the Kz diffusion then acts on the mixing ratio. True is
+    # REAM's diffusion of the absolute number of molecules per volume; use it only to test
+    # against REAM, it does not keep a uniform mixing ratio uniform.
+    diffuse_absolute_molec=False,
+    extremum_width=None,
 ):
     """One transport step for every tracer, REAM's ``MINT``.
 
@@ -282,6 +289,24 @@ def mint(
         (``ream.cpp:970``).
     nstep_diffusion : int, optional
         Diffusion sub-cycles; defaults to REAM's 3.
+    diffuse_absolute_molec : bool, optional
+        What the Kz diffusion flattens. **Keep it False unless you are testing against REAM.**
+        False (default; ``None`` is the same), a deliberate deviation from REAM: the mixing
+        ratio. The flux across an interface is ``kz * den_interface * (q_upper - q_lower) /
+        delh``, so a uniform mixing ratio is kept (exactly in a float64 solve, to round-off in
+        the default float32 one). True is REAM's scheme, bit for bit: the absolute number of
+        molecules per volume ``q*den`` is diffused, so where the air thins with height a
+        uniform mixing ratio is not kept and the surface ends below the column above it. Each
+        column's ``sum(q*den*dzq)`` is conserved either way. See :mod:`mint.diffusion` and the
+        README, Deviations item 8.
+    extremum_width : float, optional
+        The advection's near-extremum rule. ``None`` (default): Walcek's yes/no flag, REAM's,
+        bit for bit. A number (:data:`mint.GRADUAL_WIDTH`, 0.25, is the tested one): the
+        gradual rule, a deliberate deviation in all three sweeps that lets a steady wind and
+        source reach a steady field (Walcek's flag can leave a few cells beside a maximum
+        cycling by 1e-3 of the peak per step, whatever ``nsub``) and makes the step continuous
+        in ``q``. See :func:`~mint.advection.face_value.extremum_weights` and the README,
+        "A steady-state jitter".
     unroll : int
         ``lax.scan`` unroll factor of every sequential sweep (advection and the tridiagonal
         solve); ``None`` (default) is 9 on a GPU for the advection sweeps and the whole column
@@ -370,6 +395,7 @@ def mint(
             g_flux=g_flux,
             unroll=unroll,
             nsub_vertical=nsub_vertical,
+            extremum_width=extremum_width,
         )
         adv_diags.append(adv)
 
@@ -391,6 +417,7 @@ def mint(
                 dtype=dtype,
                 keep_from=keep_from,
                 unroll=unroll,
+                absolute_molec=bool(diffuse_absolute_molec),
             )
             mass_rels.append(mass_rel)
             updated = q[:, :, ka, :] + tendency[:, :, ka, :] * dt_sub

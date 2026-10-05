@@ -64,7 +64,11 @@ q, diag = mint.mint(q, met, grid, dt=300.0, topk=2)   # one transport step, all 
 ```
 
 `mint.mint` mirrors REAM's `MINT`: advection, then the Kz diffusion tendency, over
-REAM's index ranges and with REAM's clipping thresholds. `jax.jit` and
+REAM's index ranges and with REAM's clipping thresholds. One thing differs by
+default: the Kz diffusion acts on the mixing ratio, not on the number density
+as in REAM, so a well-mixed column stays well mixed
+(`diffuse_absolute_molec=True` gives REAM's form back; see
+[Deviations](#-deviations-from-ream), item 8). `jax.jit` and
 `jax.grad` both work through it. By default it keeps the tracer state in
 float64 and runs the sweeps and the solve in float32, which is fast and, as
 [measured below](#4-mass-conservation), conserves mass as
@@ -187,7 +191,7 @@ and the driver appends it.
 |---|---|---|---|
 | `dzq` | `(nx, ny, nz)` | m | geometric layer thickness |
 | `xzb` | `(nx, ny, nz)` | m^2/s | Kz **at the interface below layer `k`**, so `xzb[..., nz-1]` is never read |
-| `den` | `(nx, ny, nz)` | molec/m^3 | air number density. It only converts v/v to a concentration and back, so its unit cancels; it just has to be the same field both ways |
+| `den` | `(nx, ny, nz)` | molec/m^3 | air number density. It only converts v/v to a concentration and back, so its unit cancels; it just has to be the same field both ways. In the default mixing-ratio form of the diffusion it also weights the flux, through ratios of neighbouring layers, so the unit still cancels |
 
 Pass the met fields in **float64** as well. They carry no tracer axis, so they
 cost `1/nt` of the state's memory and are effectively free. The mass
@@ -212,6 +216,7 @@ Any field may be `None`, which leaves that face as it is in `q`. See
 |---|---|---|
 | `dt` | scalar | the step, REAM's `DT`; 300 s in REAM's configuration |
 | `mw_ratio` | `(nt,)` | REAM's `FMWL = MW/28.9`; it scales the flux diagnostics only and cancels out of `ALPHA` |
+| `diffuse_absolute_molec` | bool | `False` (default; `None` is the same): the Kz flux follows the mixing-ratio gradient, so a well-mixed column stays well mixed; a deliberate deviation from REAM ([Deviations](#-deviations-from-ream) item 8). `True`: REAM's diffusion of the absolute number of molecules per volume, bit for bit. **Keep it `False` unless you are testing against REAM.** |
 
 ### Which cells transport actually updates
 
@@ -277,7 +282,7 @@ the `ADVECT` level, so do not "tidy up" the scheme by dropping `ALPHA` while
 keeping the limiter.
 
 **The Kz diffusion, by contrast, is exactly conservative by construction.**
-Written in the original layer order, row `k` of the implicit matrix has
+Written in the original layer order, row `k` of REAM's implicit matrix has
 diagonal `1 + a_up[k] + a_dn[k]` and off-diagonals `-a_up[k]`, `-a_dn[k]`. The
 thickness-weighted column sums telescope, because each `h` cancels against the
 `1/h` inside its own coefficient, leaving exactly `h[j]`. So `sum(C*h)` is
@@ -285,8 +290,12 @@ invariant, and REAM's runtime 2% mass check can never fire. It also means the
 operator is fragile to rounding, which is the subject of
 [Precision](#-precision-hand-it-a-float64-state). Unit row sums additionally
 make a constant *concentration* profile a fixed point, up to the rounding of
-`1 + a_up + a_dn`. A constant *mixing ratio* is not one; see
-[Known limitations](#-known-limitations).
+`1 + a_up + a_dn`. A constant *mixing ratio* is not one in REAM's form, which
+is why the default here is the mixing-ratio form
+([Deviations](#-deviations-from-ream), item 8): each coupling is weighted by
+the interface density over the layer's own, the same column sums telescope, so
+`sum(C*h)` is conserved in exactly the same way, and the fixed point is a
+constant mixing ratio.
 
 ---
 
@@ -624,37 +633,149 @@ Both examples use a constant map factor, so item 6 does not change them. Item 7
 (one `g` in `ALPHA`'s balance) can shift them slightly wherever tracer crosses
 the domain edge; they have not been rerun since.
 
-`pytest tests -q` runs **1328 tests**, all passing on CPU with JAX 0.11.2.
+`pytest tests -q` runs **1416 tests** on the CPU (20 min): 1415 pass and one is an
+expected failure, the plume-jitter test with the default diffusion (below).
 
 #### A steady-state jitter worth knowing about
 
-In the plume runs, the per-step change levels off at 1e-7 to 2e-3, depending
-on the case, rather than falling to round-off. That floor is **not** an
-instability and **not** a precision effect:
+With a steady wind and a steady source the plume should come to rest. With
+Walcek's scheme as published, and as REAM runs it, it often does not: a few
+cells beside a maximum keep changing, in a fixed cycle of some tens of steps,
+by about 1e-3 of the plume's peak per step (1-3% of their own value). The
+mass budget does not see it and it does not grow.
 
-- it is *identical* in float32 and float64 sweeps (1.38e-3 either way);
-- the cell it occurs in is not at a tie, so it is not the `IMXMN`
-  discontinuity described below;
-- it is confined to about seven cells beside the source;
-- its amplitude is constant over 155 h, and the mass budget does not see it.
+**The cause is the yes/no near-extremum rule.** The two cells beside a local
+maximum or minimum get a larger face-value coefficient (1.5 or
+`1.75 - 0.45*C` instead of 1.0), and which cell *is* the extremum is the tie
+comparison `IMXMN`. Where a standing maximum lies between two cells, a
+difference of 1e-4 between them moves the flag, and the flag moves a few
+percent of tracer. Measured on the test fixture
+(`tests/test_plume.py`, level 12, near-surface source, a 13-step cycle):
 
-It is a time-splitting resonance, caused by injecting a point source
-*impulsively*, all at once at the end of each step, at moderate Courant
-number. Subdividing the step removes it. At u = 5 m/s (Courant 0.38),
-splitting the injection into four sub-steps drops the plateau from 1.4e-3 to
-**2.5e-7**, a factor of 5600.
+| step | cell 6 | cell 7 | cell 8 | flagged |
+|---|---|---|---|---|
+| 2 | 0.17273 | 0.40275 | 0.40326 | 8 |
+| 3 | 0.17270 | 0.40345 | 0.40328 | 7 |
+| 4 | 0.16807 | 0.40854 | 0.40363 | 7 |
+| 7 | 0.16382 | 0.40945 | 0.40946 | 8 |
+| 8 | 0.16805 | 0.40405 | 0.40986 | 8 |
 
-| injection split over one `dt` | plateau amplitude |
-|---|---|
-| 1 sub-step | 1.38e-03 |
-| 2 sub-steps | 1.62e-03 |
-| **4 sub-steps** | **2.46e-07** |
-| 8 sub-steps | 3.31e-07 |
+Cell 7 passes cell 8 by 0.04%; cell 6 then sends it 15% more per step; the
+surplus moves on into cell 8, which becomes the maximum; the rule switches
+back. It is not a time-splitting resonance, not the Kz diffusion and not
+precision:
 
-It is not monotone (two sub-steps are no better than one), which is what a
-resonance looks like, rather than a convergence rate. So if you drive point
-sources, pass `nsub=4` (or emit over sub-steps yourself). The effect does not
-arise for smooth emission fields.
+- with the flag forced off the same runs settle (to 2e-6, the plume still
+  filling in at the outflow end); advection alone, with no diffusion, is
+  steady to 5e-10: the diffusion only supplies the rounded maximum downwind
+  of the source that the flag then acts on;
+- one line of cells with Walcek's sweep written out from `advection.cpp` in
+  plain float64 numpy, a fixed source and a linear loss shows it: of 301
+  source widths 13 never settle (three bands, where the maximum passes from
+  one cell to the next), 2.7e-3 of the peak per step, and none with the flag
+  off or with the larger coefficient switched on everywhere;
+- **sub-steps do not cure it**: 12 and 13 of the 301 lines with 2 and 4
+  sub-steps, with a larger amplitude. An earlier version of this section
+  recommended `nsub=4`; that was a coincidence of this one fixture (below);
+- a steady state does exist for those lines, and holds if the run is started
+  on it, but a start from an empty domain ends in the cycle: the switch
+  throws the lead of one cell over the other to ten times its steady value,
+  and on the way back it crosses zero.
+
+On a uniform background there is a second form of the same thing, described
+under [Reproducibility](#-reproducibility-and-a-genuine-discontinuity): the
+flag of the empty cell next to a plume is decided by round-off. REAM's Kz
+diffusion happens to hide it (it tilts an empty background); the default
+mixing-ratio form keeps the background flat and shows it.
+
+**The cure is the gradual rule, `extremum_width`** (off by default; a
+deliberate deviation, [Deviations](#-deviations-from-ream) item 9). The flag
+becomes a weight between 0 and 1 from the two one-sided slopes of the cell,
+and the coefficient is blended with it, so a small difference between two
+cells gives a small change. Per-step change at steady state relative to the
+peak, cells `i < 30` of the fixture, 40 steps after 3 transits:
+
+| case | Walcek's flag (default) | `extremum_width=0.25` |
+|---|---|---|
+| REAM diffusion, 1 sub-step | 8.1e-04 | 3.4e-08 |
+| REAM diffusion, 2 sub-steps | 2.0e-03 | 2.3e-07 |
+| REAM diffusion, 4 sub-steps | 2.9e-07 | 3.8e-07 |
+| mixing-ratio diffusion, 1 sub-step | 9.4e-04 | 7.7e-08 |
+| mixing-ratio diffusion, 2 sub-steps | 2.0e-07 | 5.0e-08 |
+| mixing-ratio diffusion, 4 sub-steps | 1.8e-03 | 6.6e-08 |
+| mixing-ratio diffusion, u = 2 m/s | 1.2e-04 | 9.1e-08 |
+| mixing-ratio diffusion, float64 sweeps, 1 sub-step | 1.2e-03 | 1.6e-13 |
+| mixing-ratio diffusion, float64 sweeps, 4 sub-steps | 8.1e-04 | 7.0e-11 |
+
+The plume's peak is the same to five digits and nothing goes negative. What
+the rule costs, on one line of cells (shapes moved 150 cells at Courant 0.375;
+peak kept / mean absolute error × 1e-3):
+
+| rule | narrow bell (sd 2 cells) | wide bell (sd 6) | triangle | square | standing-hump lines that never settle |
+|---|---|---|---|---|---|
+| Walcek's flag | 0.927 / 2.41 | 1.000 / 1.75 | 0.947 / 1.47 | 1.000 / 3.92 | 61 of 1204 |
+| no near-extremum rule | 0.647 / 10.5 | 0.967 / 1.80 | 0.811 / 3.89 | 1.000 / 18.1 | 0 of 1204 |
+| gradual, width 0.25 | 0.972 / 2.93 | 1.000 / 1.86 | 0.955 / 2.24 | 1.000 / 7.48 | 0 of 1505 |
+| gradual, width 0.4 | 0.984 / 6.37 | 1.000 / 2.49 | 0.957 / 3.35 | 1.000 / 4.89 | 0 of 1505 |
+| gradual, width 0.1 | 0.931 / 2.21 | 1.000 / 1.57 | 0.951 / 2.41 | 1.000 / 14.9 | 65 of 1505 |
+
+So 0.25 (`mint.GRADUAL_WIDTH`) is the smallest width that never cycled in
+these tests and the closest to Walcek's accuracy; narrower ramps cycle again
+and a ramp on one side of the tie only does not help. At Courant 0.1 its
+errors are 1.2 to 2.6 times Walcek's. `tests/test_gradual_extrema.py` holds
+the assertions; `pytest tests --extremum-width 0.25` runs the whole suite
+with the rule as the default: 1322 tests pass, and the 91 that fail are the
+89 that pin REAM's own numbers (`test_walcek_reference`,
+`test_advect3d_oracle`) and the two that assert the discontinuity is there
+(`jit` and eager now agree to 7e-16 on the cone over a flat background, and
+the plume fixture shows no jitter to remove).
+
+**On real meteorology** (China 36 km grid, 169×113×35, 300 s steps, 2 or 3
+vertical sweeps per step, the default diffusion; both rules run side by side
+on the same WRF fields; CO with a GEOS-Chem inflow, an inventory with an
+hour-of-day shape and fires):
+
+- *One WRF record repeated for 30 days with constant emissions*, the real-met
+  form of the plume test. Surface CO over the last 60 steps, 17,985 cells:
+
+  | record | cells uneven above 1e-5 | above 1e-4 | largest swing of a cell over 60 steps | per-step change / peak |
+  |---|---|---|---|---|
+  | 2018-03-14 06 UTC, Walcek's flag | 2121 | 283 | 2.6% | 1.3e-4 |
+  | the same, `extremum_width=0.25` | 78 | 0 | 0.76% | 3.3e-5 |
+  | 2018-03-14 18 UTC, Walcek's flag | 2384 | 447 | 21% | 5.5e-4 |
+  | the same, `extremum_width=0.25` | 291 | 28 | 3.1% | 9.4e-5 |
+
+  ("uneven" is `|q[t+1] - 2q[t] + q[t-1]| / q[t]`.) So with real winds the
+  flag leaves an eighth of the surface cells moving for good, and the gradual
+  rule removes most of that but **not all of it**: a few hundred cells still
+  move, by up to a few percent. It is not a matter of the width, and it is
+  not only the switch. The 18 UTC case with other rules in place of the flag:
+
+  | rule | cells uneven above 1e-5 | above 1e-4 | largest swing | steady surface CO against Walcek's, rms (cells above 10 ppb) | highest value against Walcek's |
+  |---|---|---|---|---|---|
+  | Walcek's flag | 2384 | 447 | 21% | - | - |
+  | gradual, width 0.25 | 291 | 28 | 3.1% | 1.2% | 0.9999 |
+  | gradual, width 0.4 | 216 | 25 | 2.0% | 1.4% | 0.994 |
+  | gradual, width 1.0 | 321 | 36 | 5.8% | 2.6% | 0.982 |
+  | the larger coefficients in every cell (weight 0.5, no switching) | 798 | 79 | 3.0% | 4.4% | 0.966 |
+  | no near-extremum rule (coefficient 1.0; not an option of this package, a test control) | 1 | 1 | 0.94% | 5.8% | 0.909 |
+
+  So in three dimensions with real winds the larger coefficient itself keeps
+  cells moving, switched or not, which one line of cells does not show; only
+  dropping the rule altogether brings the field to rest, at the price of a
+  more diffuse answer (the highest value 9% lower here). The gradual rule at
+  0.25 is the variant that stays closest to Walcek's field while removing
+  most of the movement.
+- *69 days of the real, changing fields* (2018-02-20 to 04-29). Neither rule
+  floors a single negative, a uniform tracer is kept alike (largest deviation
+  at a day's end 1.8e-4 with either), and the two runs do not drift apart:
+  daily-mean surface CO differs by 0.3% rms in the first week and in the last
+  (99th percentile of all cell-days 1.1%, the 69-day mean 0.1% rms), the mean
+  at 536 observed cells by +0.07% and the domain burden by +0.04%. For a
+  tracer on an empty background the daily means differ more, 1.3% rms where
+  the value is above 10 ppb. With changing fields the step-to-step unevenness
+  is mostly the fields changing: the gradual rule lowers it on every one of
+  the 69 days, but by 1-3%.
 
 ### 4. Mass conservation
 
@@ -678,14 +799,18 @@ Relative change in domain mass, measured on the final code:
 | 576 full steps (2 days), met from `adjust_winds` | -3.8e-15 … -1.5e-15 | -4.6e-14 … +4.0e-15 |
 | before the fixes in [Deviations](#-deviations-from-ream) 2 and 5 | about -2e-9 (advection) and +4e-9 to +5e-9 (diffusion) **per step** | unchanged |
 
-Ranges are over the four tracers.
+Ranges are over the four tracers. The table was measured with REAM's form of
+the Kz diffusion, the default at the time; the 576-step row for both forms,
+measured again after the mixing-ratio form became the default, is under
+[Deviations](#-deviations-from-ream), item 8.
 
 So the fast default now conserves mass to float64 round-off, as all-float64
 does. Before the fixes, it drifted by about 1e-9 of the domain mass per step,
 about 1e-4 per model year. The unit tests pin this down:
 `tests/test_float32_conservation.py` requires closed-domain advection with the
-default split to conserve to 1e-13, and the float32 diffusion to conserve the
-kept layers to 1e-13 whether or not the held top layer holds tracer.
+default split to conserve to 1e-13, and the float32 diffusion, in both of its
+forms, to conserve the kept layers to 1e-13 whether or not the held top layer
+holds tracer, over one call and over 600.
 
 **The winds' own mass consistency matters far more than precision.** The
 `ground_trap.png` result under
@@ -831,8 +956,12 @@ is not shipped here because it needs the WRF and MEIC files.
 
 With diffusion off, advection keeps the uniform tracer at 1 to 4e-6 for a week
 on real, divergent met. Before Deviations items 6-7 were fixed, the same run
-lost 2% of it. With diffusion on, the spread and the -0.2% come from REAM's
-Kz diffusion, which mixes number concentration rather than mixing ratio
+lost 2% of it. The diffusion-on column was measured with REAM's form of the
+Kz diffusion (now `diffuse_absolute_molec=True`), before the mixing-ratio form
+became the default, and has not been rerun; a one-day run with both forms is
+under [Deviations](#-deviations-from-ream), item 8. With REAM's form the
+spread and the -0.2% come from the diffusion itself, which mixes number
+concentration rather than mixing ratio
 ([Known limitations](#-known-limitations)). It lowers the tracer near the
 ground and raises it aloft (bottom figure). The operator conserves each
 column's mass, so the -0.2% has to leave through the held top and lateral
@@ -933,13 +1062,23 @@ avoids that entirely.
   continuity with `ub`, `vb` and the next `dp` creates or destroys air, and
   tracer, every step; it is worst at the ground. Build the winds with
   `adjust_winds` ([Mass-consistent winds](#-mass-consistent-winds)).
-- **A well-mixed tracer is not a fixed point of the Kz diffusion.** Like REAM
-  (`mint.cpp:207`), the operator diffuses number concentration `q*den`, not
-  mixing ratio. Wherever density falls with height, that adds an upward flux
+- **With REAM's Kz diffusion a well-mixed tracer is not a fixed point.**
+  REAM (`mint.cpp:207`) diffuses number concentration `q*den`, not mixing
+  ratio. Wherever density falls with height, that adds an upward flux
   proportional to `K*q*d(den)/dz`. Mass is conserved, but a uniform mixing
   ratio does not stay uniform: in the 48×48×20 hydrostatic test column with Kz
   up to 50 m²/s, a field that starts at 1.0 everywhere spreads to 0.80-1.08
-  within two days. This is REAM's formulation, reproduced faithfully.
+  within two days. This applies to `diffuse_absolute_molec=True` only; the
+  default mixing-ratio form keeps the field uniform
+  ([Deviations](#-deviations-from-ream), item 8).
+- **The default float32 solve keeps a uniform mixing ratio to round-off, not
+  exactly.** In a float64 solve (`dtype=jnp.float64`) the uniform field is an
+  exact fixed point of the mixing-ratio form (8e-14 after 288 steps on real
+  met). In the float32 solve it moves by the solve's round-off: up to 3.5e-5
+  anywhere in a one-day real-met run, and in the closed test domain, where no
+  boundary resets it, 1.4e-4 after two days and 7e-4 after 30 (4e-12 in all
+  float64). The column mass is exact either way, because the rescale restores
+  it in float64.
 - **Only exactly-still boundary faces are exactly zero-flux.** A float32 sweep
   takes the flux through an end face with `u >= 0` from its recurrence, which
   is accurate to ~1e-7 of the line's mass flux. At a face whose wind is
@@ -982,6 +1121,11 @@ constant. That is the correct subgradient of a `where`, but it carries no
 information about the classification, and near flat regions the function
 really is discontinuous.
 
+`extremum_width` ([Deviations](#-deviations-from-ream) item 9) removes this
+discontinuity: the flag becomes a weight that is continuous in the mixing
+ratio and that round-off on a flat stretch cannot move (0.5 there, to 1e-3,
+in float32 and float64 alike), and its derivative is part of the gradient.
+
 ---
 
 ## 🔬 Deviations from REAM
@@ -989,7 +1133,7 @@ really is discontinuous.
 Everything else is a faithful transcription, down to reproducing REAM's own
 inconsistencies: the placeholder `12`s in the `FFMWL` molecular-weight table, the dead
 double assignment in `VADVCT`'s outflow branch, and the `KB1 = 2` clamp. These
-seven are departures, each deliberate:
+eight are departures, each deliberate:
 
 1. **`ALPHA` is guarded against an empty line.** REAM divides
    unconditionally, so a line whose tracer mass is exactly zero gives `0/0`.
@@ -1070,6 +1214,74 @@ seven are departures, each deliberate:
    per step with a constant map factor. With both fixed, a uniform field under
    divergent, adjusted winds stays at 1 to **1e-15** and `ALPHA` is exactly 1.
    `g_flux=9.81` (with `area_weighted=False`) reproduces REAM.
+8. **The Kz diffusion acts on the mixing ratio** (`diffuse_absolute_molec=False`,
+   the default in `mint`; `absolute_molec=False` in `vertical_diffusion`).
+   The switch is named for the non-default: keep it `False` unless testing
+   against REAM.
+   REAM's `TDIFFU_ZYZ` solves `dC/dt = d/dz(K dC/dz)` for the number density
+   `C = q*den`, whose steady state is a uniform `C`. Where the air thins with
+   height a well-mixed tracer is therefore pulled apart: the surface loses
+   tracer to the layers above. The default here solves
+
+       d(C h)/dt = F(above) - F(below),   F = K * den_interface * (q_upper - q_lower) / delh
+
+   with `den_interface` the mean of the two layers. Row `k` of the matrix
+   then has `rho/den[k]` on its own terms and `rho/den[k-1]`, `rho/den[k+1]`
+   on the couplings. **Mass is conserved exactly as before**: the
+   thickness-weighted column sums still telescope to `h`, so `sum(C*h)`, i.e.
+   each column's `sum(q*den*dzq)`, is invariant in a float64 solve; the
+   default float32 solve, its float64 mass rescale and the `keep_from`
+   exchange (item 2) are unchanged in design, the exchange being the same
+   mixing-ratio flux. And `C = q0*den` solves every row, so a uniform mixing
+   ratio is a fixed point.
+
+   **`diffuse_absolute_molec=True` (`absolute_molec=True`) reproduces REAM**,
+   bit for bit as before this became the default. `diffuse_column`, the port
+   of `TDIFFU_1D` that the C++ corpus is checked against, is REAM's form
+   unless it is given `den`.
+
+   Measured, both forms, default precision unless noted:
+
+   | | mixing-ratio form (default) | REAM's form |
+   |---|---|---|
+   | one column, `sum(q*den*dzq)` after a call (tests) | unchanged to 1e-13 | unchanged to 1e-13 |
+   | real met, diffusion alone, 288 steps, GEOS-Chem CO field: largest change of any column's mass in a step | 1.1e-15 | 1.1e-15 |
+   | closed 3-D domain, 576 full steps: domain mass | -8.5e-15 … -2.0e-15 | -2.9e-15 … -1.9e-15 |
+   | the same, all float64 | +8.9e-16 … +1.2e-13 | -4.1e-14 … -5.7e-15 |
+   | closed 3-D domain, 8640 full steps (30 days): domain mass | -7.9e-14 … -3.9e-14 | -6.5e-14 … -3.9e-14 |
+   | the same, all float64 | +1.5e-13 … +9.8e-13 | -5.7e-13 … -1.1e-13 |
+   | closed domain, uniform tracer after 576 steps | 1 ± 1.4e-4 (all float64: ± 4e-13) | 0.80 - 1.08 |
+   | real met, one day, uniform tracer and inflow: surface at 490 station cells, day mean | 1.000000 | 0.9756 |
+   | the same, 15-17 h local | 1.0000 | 0.955-0.957 |
+   | the same, largest deviation anywhere | 3.5e-5 (all float64: 8e-7) | -20% / +11% |
+   | the same, tracer mass / air mass of the interior at the end | 1 - 4.3e-7 (all float64: 1 - 7e-9) | 1 - 1.56e-4 |
+
+   The closed domain is the problem of
+   [Mass conservation](#4-mass-conservation); the real-met day is eastern
+   China at 36 km, 78×108×35, 300 s steps from 2018-03-13 16 UTC, `topk = 6`.
+   With REAM's form the 1.56e-4 leaves through the held top and lateral cells,
+   which are reset to the uniform value every step. The 4e-7 of the default
+   precision comes with the float32 sweeps: it is the same in both forms
+   (REAM's form gives 1 - 1.553e-4 in all float64), and the float32 diffusion
+   alone accounts for 1e-9 of it.
+9. **A gradual near-extremum rule, as an option** (`extremum_width`, off by
+   default, on `mint`, `advect3d`, `advect1d` and `vadvct`; all three sweeps).
+   Walcek's `IMXMN` is a yes/no test and the coefficient it selects jumps from
+   1.0 to 1.5 or `1.75 - 0.45*C`, so the step is discontinuous in the mixing
+   ratio wherever two neighbouring cells are nearly equal. With
+   `extremum_width=w` the flag becomes
+
+       weight = clip(0.5 - s/(2*w), 0, 1),   s = d1*d2 / max(|d1|, |d2|)**2
+
+   from the cell's two one-sided slopes `d1`, `d2` (slopes below 1e-5 of the
+   local value count as zero), and the two coefficient overwrites become two
+   blends in the same order. The weight is 1 for a clear extremum, 0 for a
+   clearly monotone cell, 0.5 where one side is flat; with weights of exactly
+   0 and 1 the result is Walcek's. The bracket, the clamp and `ALPHA` are
+   untouched, so the bounds and the mass budget are those of the default.
+   `mint.GRADUAL_WIDTH = 0.25` is the tested width. What it is for, what it
+   costs and the measurements are under
+   [A steady-state jitter](#a-steady-state-jitter-worth-knowing-about).
 
 One more thing worth knowing rather than fixing: `ADVECT`'s `EM` diagnostic is
 dead in REAM, because `EMX`/`EMY`/`EMZ` are function-local and never read. It

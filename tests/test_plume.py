@@ -278,17 +278,36 @@ def test_long_run_is_differentiable():
     assert np.isfinite(g) and g > 0, f"gradient wrt source strength is {g}"
 
 
-def test_substepping_removes_the_steady_state_jitter():
-    """The per-step change at steady state floors well above round-off, and
-    sub-stepping collapses it.
+@pytest.mark.parametrize(
+    "mixing_ratio",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="with the default mixing-ratio Kz diffusion four sub-steps do not remove "
+                "the jitter in this fixture: 7.2e-4 at nsub=1, 1.8e-3 at nsub=4 (measured "
+                "2026-10-04; 9.8e-6 at nsub=2, 2.2e-4 at nsub=8). See the docstring.",
+            ),
+        ),
+    ],
+    ids=["ream", "mixing-ratio"],
+)
+def test_substepping_removes_the_steady_state_jitter(mixing_ratio):
+    """With Walcek's yes/no near-extremum flag the per-step change at steady state
+    floors well above round-off, and in this fixture four sub-steps happen to remove it
+    for REAM's form of the Kz diffusion.
 
-    Characterised rather than assumed: the floor is **identical in float32 and
-    float64 sweeps** and the cell it occurs in is not at a tie, so it is
-    neither round-off nor the IMXMN tie discontinuity. It is a time-splitting
-    resonance from injecting a point source impulsively once per step at
-    moderate Courant number -- bounded, confined to a few cells beside the
-    source, and invisible in the mass budget. ``nsub`` is the cure, which is a
-    genuine use for a parameter that exists for REAM fidelity.
+    This pins the behaviour of the default rule in one fixture; it is not a cure.
+    The floor is a cycle of the flag where a standing maximum lies between two cells
+    (README, "A steady-state jitter"): it is the same in float32 and float64 sweeps,
+    confined to a few cells, and invisible in the mass budget. Which sub-step count
+    is quiet is chance: 8.1e-4 without sub-steps and 3.1e-6 with four in REAM's form,
+    but with the default mixing-ratio form two are quiet (9.8e-6) and four are not
+    (1.8e-3), which is kept here as a strict expected failure. On one line of cells
+    sub-steps make the cycle neither rarer nor smaller. ``extremum_width`` removes it
+    in every case of this fixture (``test_gradual_extrema.py``).
     """
     grid, met, _, _ = build(u=5.0, kz_max=20.0)
     nt = len(SRC_K)
@@ -298,7 +317,9 @@ def test_substepping_removes_the_steady_state_jitter():
         @jax.jit
         def step(q):
             for _ in range(nsub):
-                q, _ = mint.mint(q, met, grid, DT / nsub, topk=TOPK)
+                q, _ = mint.mint(
+                    q, met, grid, DT / nsub, topk=TOPK, diffuse_absolute_molec=not mixing_ratio
+                )
                 q = q.at[SRC_I, SRC_J, src, jnp.arange(nt)].add(jnp.asarray(RATE / nsub, q.dtype))
             return q
 

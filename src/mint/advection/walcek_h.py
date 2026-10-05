@@ -42,7 +42,9 @@ from .face_value import (
 __all__ = ["advect1d"]
 
 
-def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=None):
+def advect1d(
+    q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=None, extremum_width=None
+):
     """One horizontal Walcek sweep.
 
     Parameters
@@ -73,6 +75,11 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         bit-identical results at 2, 3, 5, 6, 7, 9, 10, 12, 16 (measured, see
         :data:`~mint.advection.SCAN_UNROLL`); 4, 8 and 24+ are not bit-identical because XLA
         then fuses across iterations and changes float32 rounding.
+    extremum_width : float, optional
+        ``None`` (default): Walcek's yes/no near-extremum rule, REAM's, bit for bit. A number
+        (:data:`~mint.GRADUAL_WIDTH`, 0.25, is the tested one): the gradual rule of
+        :func:`~mint.advection.face_value.extremum_weights`, which removes the steady-state
+        jitter of a standing maximum and the round-off flicker beside a uniform background.
     return_flux : bool
         When false, return only the two boundary fluxes instead of the whole
         face-flux array. ``ALPHA`` needs nothing else, and both are available
@@ -117,7 +124,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
     q, u, dx0, ps0, ps1, xps = map(jnp.asarray, (q, u, dx0, ps0, ps1, xps))
 
     dx2 = dx0 * dx0  # C DX2(I) = DX0(I)**2, advection.cpp:59
-    imxmn = extremum_flags(q, first, last)
+    imxmn = extremum_flags(q, first, last, extremum_width)
     vcmax, vcmin = upwind_bounds(q, u, first, last)
 
     # ---------------------------------------------------------------- forward

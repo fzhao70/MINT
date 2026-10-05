@@ -40,6 +40,7 @@ WORK_DTYPE = "float32"
 __version__ = "0.1.0"
 
 __all__ = [
+    "GRADUAL_WIDTH",
     "P2M_GRAVITY",
     "WORK_DTYPE",
     "AdvectionDiagnostics",
@@ -66,6 +67,7 @@ __all__ = [
 ]
 
 from .advection import (
+    GRADUAL_WIDTH,
     AdvectionDiagnostics,
     adjust_winds,
     advect1d,
