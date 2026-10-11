@@ -21,7 +21,7 @@
   <a href="#validation"><b>Validation</b></a> ·
   <a href="#examples"><b>Examples</b></a> ·
   <a href="#documentation"><b>Documentation</b></a> ·
-  <a href="#limits"><b>Limits</b></a>
+  <a href="#notes"><b>Notes</b></a>
 </p>
 
 </div>
@@ -49,11 +49,11 @@ coupler between the two is a separate project.
 > year) to save about 12% of the run time. See
 > [Precision](docs/method.md#precision-hand-it-a-float64-state).
 
-![a cone and a slotted cylinder through one full revolution](examples/output/rotation_surface.gif)
+<p align="center"><img src="examples/output/rotation_surface.gif" alt="a cone and a slotted cylinder through one full revolution"></p>
 
-![the nine wind/diffusivity conditions, the three source heights, three slice directions (x-z, plan, cross-wind) and a live cursor on the convergence trace](examples/output/plume_dashboard.gif)
+<p align="center"><img src="examples/output/plume_dashboard.gif" alt="the nine wind/diffusivity conditions, the three source heights, three slice directions (x-z, plan, cross-wind) and a live cursor on the convergence trace"></p>
 
-![five tracers going around a Mercator latitude band with periodic_x=True, one released on the seam](examples/output/band_circuit.gif)
+<p align="center"><img src="examples/output/band_circuit.gif" alt="five tracers going around a Mercator latitude band with periodic_x=True, one released on the seam"></p>
 
 ## Install
 
@@ -167,9 +167,9 @@ The files they write and what each shows are listed in [docs/usage.md](docs/usag
 | [docs/validation.md](docs/validation.md) | agreement with the REAM C++, the numpy oracle, idealised tests, the steady-state jitter, mass conservation |
 | [docs/real_meteorology.md](docs/real_meteorology.md) | a week on real WRF meteorology with uniform, CO and NOx tracers |
 | [docs/performance.md](docs/performance.md) | runtime scaling on a GPU and a CPU, and splitting tracers over several GPUs |
-| [docs/deviations.md](docs/deviations.md) | every known limitation and the numbered deviations from REAM |
+| [docs/deviations.md](docs/deviations.md) | the notes and the numbered deviations from REAM |
 
-## Limits
+## Notes
 
 - **The winds must be mass-consistent.** A `wb` that doesn't satisfy
   continuity with `ub`, `vb` and the next `dp` creates or destroys air, and
@@ -180,7 +180,7 @@ The files they write and what each shows are listed in [docs/usage.md](docs/usag
   supported, and there is no pole
   ([A grid around a latitude band](docs/usage.md#a-grid-around-a-latitude-band-periodic_x)).
 
-The other limitations are in [docs/deviations.md](docs/deviations.md).
+The other notes are in [docs/deviations.md](docs/deviations.md).
 
 ## Part of the JaxREAM family
 
@@ -221,6 +221,6 @@ included; `reference/build.sh` reads it from a local checkout you supply.
 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/uwyo_logo_dark.svg">
-  <img src="assets/uwyo_logo.svg" height="60" align="middle" alt="University of Wyoming">
+  <img src="assets/uwyo_logo.svg" height="100" align="middle" alt="University of Wyoming">
 </picture>
 </div>

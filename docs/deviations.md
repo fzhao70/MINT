@@ -1,8 +1,8 @@
-# Known limitations and deviations from REAM
+# Notes and deviations from REAM
 
 [Back to the README](../README.md)
 
-## Known limitations
+## Notes
 
 - **The winds must be mass-consistent.** A `wb` that doesn't satisfy
   continuity with `ub`, `vb` and the next `dp` creates or destroys air, and

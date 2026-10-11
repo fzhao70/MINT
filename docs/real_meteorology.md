@@ -35,7 +35,7 @@ became the default, and has not been rerun; a one-day run with both forms is
 under [Deviations](deviations.md#deviations-from-ream), item 8. With REAM's form the
 spread and the -0.2% come from the diffusion itself, which mixes number
 concentration rather than mixing ratio
-([Known limitations](deviations.md#known-limitations)). It lowers the tracer near the
+([Notes](deviations.md#notes)). It lowers the tracer near the
 ground and raises it aloft (bottom figure). The operator conserves each
 column's mass, so the -0.2% has to leave through the held top and lateral
 cells, which are reset to 1 every step. CO
