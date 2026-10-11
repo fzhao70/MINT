@@ -39,10 +39,33 @@ from .face_value import (
     upwind_bounds,
 )
 
-__all__ = ["advect1d"]
+__all__ = ["PERIODIC_HALO", "advect1d"]
+
+#: Cells copied from the opposite end onto each end of a periodic line (``periodic=True``), the
+#: default of ``halo``. The sweep is a chain that needs a first cell and a ring has none, so the
+#: line is extended by this many cells of the ring on each side, swept as an ordinary line, and
+#: only the ring's own cells are kept. Three is the least that gives the first kept cell its
+#: whole stencil; the rest is room for the chain to forget its start, which it does at the first
+#: copied cell the limiter does not clip. See :func:`advect1d`.
+PERIODIC_HALO = 8
 
 
-def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=None):
+def advect1d(
+    q,
+    u,
+    dx0,
+    ps0,
+    ps1,
+    xps,
+    dt,
+    *,
+    return_flux=True,
+    g=9.81,
+    unroll=None,
+    extremum_width=None,
+    periodic=False,
+    halo=None,
+):
     """One horizontal Walcek sweep.
 
     Parameters
@@ -73,6 +96,11 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         bit-identical results at 2, 3, 5, 6, 7, 9, 10, 12, 16 (measured, see
         :data:`~mint.advection.SCAN_UNROLL`); 4, 8 and 24+ are not bit-identical because XLA
         then fuses across iterations and changes float32 rounding.
+    extremum_width : float, optional
+        ``None`` (default): Walcek's yes/no near-extremum rule, REAM's, bit for bit. A number
+        (:data:`~mint.GRADUAL_WIDTH`, 0.25, is the tested one): the gradual rule of
+        :func:`~mint.advection.face_value.extremum_weights`, which removes the steady-state
+        jitter of a standing maximum and the round-off flicker beside a uniform background.
     return_flux : bool
         When false, return only the two boundary fluxes instead of the whole
         face-flux array. ``ALPHA`` needs nothing else, and both are available
@@ -81,10 +109,25 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         with many tracers that is the difference between fitting a chunk and
         not; see the README's Performance section.
 
+    periodic : bool
+        ``False`` (default): a line with a boundary cell at each end, REAM's. ``True``: a ring.
+        Cell ``n-1`` is the neighbour of cell ``0``, there are no boundary cells and **every**
+        cell is updated. ``u`` keeps its length ``n+1``; ``u[0]`` is the face between cells
+        ``n-1`` and ``0`` (the seam) and ``u[n]``, the same face, is not read. The ring is
+        swept as a line with ``halo`` of its own cells copied onto each end, so the formulas
+        are those of the line. What differs from a true ring: the flux through the seam is
+        computed twice, leaving cell ``n-1`` and entering cell ``0``, and the two differ where
+        the limiter clips every copied cell upstream of the seam. The caller's line mass
+        correction (``ALPHA`` in :func:`~mint.advect3d`, with no end flux) removes that.
+    halo : int, optional
+        Cells copied onto each end of a ring; default :data:`PERIODIC_HALO`, at least 3. May
+        exceed ``n`` (the ring is then copied more than once), which is how the tests measure
+        what a given ``halo`` leaves out. Only read with ``periodic``.
+
     Returns
     -------
     q_new : array ``(n, ...)``
-        Updated mixing ratio; boundary rows untouched.
+        Updated mixing ratio; boundary rows untouched. On a ring, every row is updated.
     em : array ``(...)``
         Mass error accumulated at convergence cells, in REAM's mass units
         (already carrying the ``*100/9.81`` factor).
@@ -92,7 +135,10 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         With ``return_flux`` (the default), face fluxes in REAM's mass units,
         ``flux[i]`` through face ``u[i+1]``. Otherwise the pair
         ``(flux_first, flux_last)`` -- faces ``u[1]`` and ``u[n-1]``, the only
-        two ``ALPHA`` consumes.
+        two ``ALPHA`` consumes. On a ring: ``(n, ...)``, ``flux[i]`` through face ``u[i+1]``
+        with the seam last (``flux[n-1]``, taken from the sweep that crosses it out of the
+        ring's own cells); and ``None`` without ``return_flux``, a ring having no end faces.
+        ``em`` counts the ring's own cells only.
 
     Notes
     -----
@@ -102,6 +148,64 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
     from the forward sweep exactly when ``u[f] >= 0``, which is known before
     either sweep runs -- that is what lets the two scans be written
     independently and combined with a ``where``.
+    """
+    kwargs = {"return_flux": return_flux, "g": g, "unroll": unroll}
+    kwargs["extremum_width"] = extremum_width
+    if periodic:
+        return _advect1d_ring(q, u, dx0, ps0, ps1, xps, dt, halo=halo, **kwargs)
+    return _advect1d_line(q, u, dx0, ps0, ps1, xps, dt, **kwargs)
+
+
+def _advect1d_ring(q, u, dx0, ps0, ps1, xps, dt, *, halo, return_flux, **kwargs):
+    """:func:`advect1d` on a ring: extend the line with ``halo`` of the ring's own cells on
+    each side, sweep it as a line, keep the ring's cells. Extended cell ``p`` is ring cell
+    ``(p - halo) mod n`` and extended face ``p`` is ring face ``(p - halo) mod n``.
+    """
+    n = q.shape[0]
+    h = PERIODIC_HALO if halo is None else halo
+    if isinstance(h, bool) or int(h) != h or h < 3:
+        raise ValueError(f"halo must be an integer of at least 3, got {halo!r}")
+    h = int(h)
+    if n < 3:
+        raise ValueError(f"need at least 3 cells, got {n}")
+    if u.shape[0] != n + 1:
+        raise ValueError(f"u must have length n+1 = {n + 1} (face-indexed), got {u.shape[0]}")
+
+    cells = jnp.arange(-h, n + h) % n
+    faces = jnp.arange(-h, n + h + 1) % n
+    u = jnp.asarray(u)
+    q_x, dx0_x, ps0_x, ps1_x, xps_x = (
+        jnp.take(jnp.asarray(a), cells, axis=0) for a in (q, dx0, ps0, ps1, xps)
+    )
+    qn, em, flux = _advect1d_line(
+        q_x,
+        jnp.take(u, faces, axis=0),
+        dx0_x,
+        ps0_x,
+        ps1_x,
+        xps_x,
+        dt,
+        return_flux=return_flux,
+        em_cells=(h, h + n),
+        **kwargs,
+    )
+    q_new = qn[h : h + n]
+    if not return_flux:
+        return q_new, em, None
+    # flux[j] of the extended line is its face j+1, ring face (j + 1 - h) mod n. Ring faces
+    # 1..n-1 are rows h..h+n-2. The seam is both row h-1 (entering cell 0) and row h+n-1
+    # (leaving cell n-1); take the one whose upstream cells are the ring's own.
+    seam = jnp.where(u[0] >= 0, flux[h + n - 1], flux[h - 1])
+    return q_new, em, jnp.concatenate([flux[h : h + n - 1], seam[None]], axis=0)
+
+
+def _advect1d_line(
+    q, u, dx0, ps0, ps1, xps, dt, *, return_flux, g, unroll, extremum_width, em_cells=None
+):
+    """The sweep itself, on a line with a boundary cell at each end; see :func:`advect1d`.
+
+    ``em_cells = (lo, hi)`` restricts ``em`` to convergence cells ``lo <= i < hi``, for a ring
+    swept as an extended line, whose copied cells must not be counted twice.
     """
     unroll = default_unroll() if unroll is None else unroll
     n = q.shape[0]
@@ -117,7 +221,7 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
     q, u, dx0, ps0, ps1, xps = map(jnp.asarray, (q, u, dx0, ps0, ps1, xps))
 
     dx2 = dx0 * dx0  # C DX2(I) = DX0(I)**2, advection.cpp:59
-    imxmn = extremum_flags(q, first, last)
+    imxmn = extremum_flags(q, first, last, extremum_width)
     vcmax, vcmin = upwind_bounds(q, u, first, last)
 
     # ---------------------------------------------------------------- forward
@@ -198,7 +302,10 @@ def advect1d(q, u, dx0, ps0, ps1, xps, dt, *, return_flux=True, g=9.81, unroll=N
         )
         ax = flux_left_up - flux_right
         bx = mass_change(qn_conv, ps1[i], q_c, ps0[i]) * dx2[i]
-        em_out = em + jnp.where(converging, (bx - ax) * 100.0 / g, jnp.zeros_like(bx))
+        counted = converging
+        if em_cells is not None:
+            counted = converging & (i >= em_cells[0]) & (i < em_cells[1])
+        em_out = em + jnp.where(counted, (bx - ax) * 100.0 / g, jnp.zeros_like(bx))
 
         # advection.cpp:119-129 -- negative flow through the left face.
         x1 = dt * jnp.abs(u_i) / dx0[i]

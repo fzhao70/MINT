@@ -99,6 +99,44 @@ def _to_wind(flux, dp, xmsf, dx, axis, area_weighted=True):
     return flux * dx / denom
 
 
+def _donor_ring(dp, xmsf, area_weighted):
+    """The two donor terms of every x-face of a ring, face ``f`` between columns ``f-1`` and
+    ``f`` and face ``0`` the seam: ``(west cell's, east cell's)``.
+    """
+    m = xmsf[:, :, None]
+    east = dp / m if area_weighted else dp * m
+    return jnp.roll(east, 1, axis=0), east
+
+
+def _face_flux_ring(wind, dp, xmsf, dx, area_weighted=True):
+    """:func:`_face_flux` along a periodic ``x``: all ``nx`` faces, entry ``f`` is face ``f``."""
+    w = wind[: dp.shape[0]]
+    west, east = _donor_ring(dp, xmsf, area_weighted)
+    don = jnp.where(w > 0, west, east)
+    return don * w * dx if area_weighted else don * w / dx
+
+
+def _to_wind_ring(flux, dp, xmsf, dx, area_weighted=True):
+    """:func:`_to_wind` along a periodic ``x``."""
+    west, east = _donor_ring(dp, xmsf, area_weighted)
+    denom = jnp.where(flux > 0, west, east)
+    return flux / (denom * dx) if area_weighted else flux * dx / denom
+
+
+def _sweep_ring(flux, ptend):
+    """The x-face corrections on a ring, where there is no edge to sweep out to.
+
+    ``flux`` and ``ptend`` are ``(nx, ...)``, faces and cells of the ring, and ``ptend`` sums
+    to zero around it (the caller hands the ring mean to ``y``). Cell ``i`` gains ``ptend[i]``
+    of convergence when face ``i+1`` carries ``ptend[i]`` less than face ``i``, so the
+    correction is minus the running sum, and it closes at the seam because the sum is zero.
+    A constant may be added to all faces; the one that makes the corrections average to zero
+    is taken, so the result does not depend on which face is called the seam.
+    """
+    delta = -(jnp.cumsum(ptend, axis=0) - ptend)
+    return flux + (delta - jnp.mean(delta, axis=0, keepdims=True))
+
+
 def _sweep_out(flux, ptend, axis):
     """``ADJUV``'s outward accumulation along ``axis`` (0 or 1).
 
@@ -125,7 +163,9 @@ def _sweep_out(flux, ptend, axis):
     return jnp.moveaxis(fl + delta, 0, axis)
 
 
-def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
+def _adjust_winds_impl(
+    met, grid, dpdt=None, *, return_residual=False, area_weighted=True, periodic_x=False
+):
     """Make the winds mass-consistent and derive ``wb``, REAM's ``ADJUV``.
 
     Parameters
@@ -158,6 +198,14 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     uniform where ``xmsf`` varies. ``False`` is REAM's ``ADJUV``/``ADJW`` exactly;
     pair it with ``mint(..., area_weighted=False)``. Identical for constant
     ``xmsf``.
+
+    ``periodic_x`` (default ``False``): ``x`` is a ring, column ``nx-1`` beside column ``0``;
+    pair it with ``mint(..., periodic_x=True)``. Every column is then adjusted, ``ub[0]`` is
+    the face between columns ``nx-1`` and ``0``, and the returned ``ub[nx]`` is a copy of
+    ``ub[0]``. A ring has no west and east edge for the ``u`` correction to push air out of,
+    so ``u`` takes its half of each column's residual less the mean of that half around the
+    ring, and ``v`` takes the other half plus that mean, which leaves through the south and
+    north edges.
     """
     nx, ny, nz = grid.shape
 
@@ -168,7 +216,8 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     psb, xmsf = f64(met.psb), f64(met.xmsf)
     dx = grid.dx
     dpdt = jnp.zeros_like(dp) if dpdt is None else f64(dpdt)
-    xs, ys = slice(1, nx - 1), slice(1, ny - 1)
+    xs = slice(0, nx) if periodic_x else slice(1, nx - 1)
+    ys = slice(1, ny - 1)
 
     aw = area_weighted
     # Divisor that turns a face-flux difference into a cell's pressure tendency:
@@ -176,11 +225,17 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     area = ((dx / xmsf[xs, ys]) ** 2)[:, :, None] if aw else 1.0
 
     # (1) original fluxes and each interior column's residual (intrdat.cpp:180-231)
-    uflux = _face_flux(ub, dp, xmsf, dx, 0, aw)  # (nx-1, ny, nz)
+    def x_faces(ub):
+        """The x-flux and, for each column of ``xs``, its west and east face."""
+        if periodic_x:
+            uflux = _face_flux_ring(ub, dp, xmsf, dx, aw)  # (nx, ny, nz)
+            return uflux, uflux[:, ys], jnp.roll(uflux, -1, axis=0)[:, ys]
+        uflux = _face_flux(ub, dp, xmsf, dx, 0, aw)  # (nx-1, ny, nz)
+        return uflux, uflux[:-1, ys], uflux[1:, ys]
+
+    uflux, u_w, u_e = x_faces(ub)
     vflux = _face_flux(vb, dp, xmsf, dx, 1, aw)  # (nx, ny-1, nz)
-    conv = (
-        (uflux[:-1, ys] - uflux[1:, ys]) + (vflux[xs, :-1] - vflux[xs, 1:])
-    ) / area  # (nx-2, ny-2, nz)
+    conv = ((u_w - u_e) + (vflux[xs, :-1] - vflux[xs, 1:])) / area  # (nx-2, ny-2, nz)
     pdiff = jnp.sum(dpdt[xs, ys] - conv, axis=2)  # (nx-2, ny-2)
     # A residual at round-off level is no residual: without this, a met that is
     # already consistent comes back with ~1e-17 m/s on faces that were exactly
@@ -189,13 +244,7 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     # through with its still faces still exactly still.
     scale = jnp.sum(
         jnp.abs(dpdt[xs, ys])
-        + (
-            jnp.abs(uflux[:-1, ys])
-            + jnp.abs(uflux[1:, ys])
-            + jnp.abs(vflux[xs, :-1])
-            + jnp.abs(vflux[xs, 1:])
-        )
-        / area,
+        + (jnp.abs(u_w) + jnp.abs(u_e) + jnp.abs(vflux[xs, :-1]) + jnp.abs(vflux[xs, 1:])) / area,
         axis=2,
     )
     pdiff = jnp.where(jnp.abs(pdiff) <= 64 * jnp.finfo(jnp.float64).eps * scale, 0.0, pdiff)
@@ -204,29 +253,31 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
     ptend = ptend * area  # back to face-flux units
 
     # (2) adjust u on interior rows, v on interior columns (intrdat.cpp:250-395)
-    uflux = uflux.at[:, ys].set(_sweep_out(uflux[:, ys], ptend, 0))
-    vflux = vflux.at[xs, :].set(_sweep_out(vflux[xs, :], ptend, 1))
-    ub = ub.at[1:nx, ys].set(_to_wind(uflux[:, ys], dp[:, ys], xmsf[:, ys], dx, 0, aw))
+    if periodic_x:
+        # No edge in x: u closes what it can around the ring, v takes the ring mean.
+        ring_mean = jnp.mean(ptend, axis=0, keepdims=True)
+        uflux = uflux.at[:, ys].set(_sweep_ring(uflux[:, ys], ptend - ring_mean))
+        vflux = vflux.at[xs, :].set(_sweep_out(vflux[xs, :], ptend + ring_mean, 1))
+        ub = ub.at[0:nx, ys].set(_to_wind_ring(uflux[:, ys], dp[:, ys], xmsf[:, ys], dx, aw))
+        ub = ub.at[nx].set(ub[0])
+    else:
+        uflux = uflux.at[:, ys].set(_sweep_out(uflux[:, ys], ptend, 0))
+        vflux = vflux.at[xs, :].set(_sweep_out(vflux[xs, :], ptend, 1))
+        ub = ub.at[1:nx, ys].set(_to_wind(uflux[:, ys], dp[:, ys], xmsf[:, ys], dx, 0, aw))
     vb = vb.at[xs, 1:ny].set(_to_wind(vflux[xs, :], dp[xs, :], xmsf[xs, :], dx, 1, aw))
 
     # (3) ADJW: continuity down from WB = 0 at the model top (intrdat.cpp:44-104),
     # with the fluxes recomputed from the adjusted winds, as the C does.
-    uflux = _face_flux(ub, dp, xmsf, dx, 0, aw)
+    uflux, u_w, u_e = x_faces(ub)
     vflux = _face_flux(vb, dp, xmsf, dx, 1, aw)
-    hdivg = ((uflux[:-1, ys] - uflux[1:, ys]) + (vflux[xs, :-1] - vflux[xs, 1:])) / area
+    hdivg = ((u_w - u_e) + (vflux[xs, :-1] - vflux[xs, 1:])) / area
     step = (dpdt[xs, ys] - hdivg) / psb[xs, ys, None]  # WB(K+1) - WB(K)
     faces = jnp.cumsum(step, axis=2)  # WB at faces 1..nz
     # Same rule as for PDIFF: a vertical flux at round-off level of the fluxes
     # it was integrated from is zero, so a face that should be still is.
     size = (
         jnp.abs(dpdt[xs, ys])
-        + (
-            jnp.abs(uflux[:-1, ys])
-            + jnp.abs(uflux[1:, ys])
-            + jnp.abs(vflux[xs, :-1])
-            + jnp.abs(vflux[xs, 1:])
-        )
-        / area
+        + (jnp.abs(u_w) + jnp.abs(u_e) + jnp.abs(vflux[xs, :-1]) + jnp.abs(vflux[xs, 1:])) / area
     )
     tol = 64 * jnp.finfo(jnp.float64).eps * jnp.cumsum(size, axis=2)
     faces = jnp.where(jnp.abs(faces * psb[xs, ys, None]) <= tol, 0.0, faces)
@@ -244,15 +295,22 @@ def _adjust_winds_impl(met, grid, dpdt=None, *, return_residual=False, area_weig
 # branching on array values), so it is compiled once per (shape, static args);
 # run eagerly it costs ~1 s per call of op-by-op dispatch on a full domain.
 # ``grid`` (a frozen, identity-hashed :class:`chem_grid.Grid`),
-# ``return_residual`` and ``area_weighted`` are static.
+# ``return_residual``, ``area_weighted`` and ``periodic_x`` are static.
 _adjust_winds_jit = jax.jit(
-    _adjust_winds_impl, static_argnames=("grid", "return_residual", "area_weighted")
+    _adjust_winds_impl, static_argnames=("grid", "return_residual", "area_weighted", "periodic_x")
 )
 
 
-def adjust_winds(met, grid, dpdt=None, *, return_residual=False, area_weighted=True):
+def adjust_winds(
+    met, grid, dpdt=None, *, return_residual=False, area_weighted=True, periodic_x=False
+):
     return _adjust_winds_jit(
-        met, grid, dpdt, return_residual=return_residual, area_weighted=area_weighted
+        met,
+        grid,
+        dpdt,
+        return_residual=return_residual,
+        area_weighted=area_weighted,
+        periodic_x=periodic_x,
     )
 
 

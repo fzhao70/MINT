@@ -169,6 +169,8 @@ def _horizontal_sweep(
     ps1_hi=None,
     g_flux=9.81,
     unroll=None,
+    extremum_width=None,
+    periodic=False,
 ):
     """One horizontal direction: kernel, flux scaling, then ``ALPHA``.
 
@@ -182,23 +184,45 @@ def _horizontal_sweep(
     sums use. Keeping them separate is essential: if ``ALPHA`` conserved the
     float32-rounded ``ps*q`` instead of the float64 one, it would conserve the
     wrong quantity and drift systematically (the README's Precision section).
+
+    ``periodic``: the swept axis is a ring (:func:`~mint.advection.walcek_h.advect1d`). Every
+    cell is then swept and returned, the line has no end fluxes, and ``ALPHA`` holds the ring's
+    mass: ``tf`` is zero. The flux comes back with the seam first, ``flux[i]`` through the face
+    between cells ``i-1`` and ``i``.
     """
     n = q.shape[0]
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
     qn, em, flux = advect1d(
-        q, u, dxx, ps0, ps1, xps, dt, return_flux=want_flux, g=g_flux, unroll=unroll
+        q,
+        u,
+        dxx,
+        ps0,
+        ps1,
+        xps,
+        dt,
+        return_flux=want_flux,
+        g=g_flux,
+        unroll=unroll,
+        extremum_width=extremum_width,
+        periodic=periodic,
     )
 
-    # advection.cpp:576,585 -- air-mass flux to tracer-mass flux. Applied
-    # BEFORE ALPHA consumes the two boundary fluxes.
-    first, last = _boundary_fluxes(flux, n, mw)
-    flux = flux * mw if want_flux else None
-    em = em * mw
-    tf = first - last  # C XTF += XFLX(1) - XFLX(IM)
-
-    inner = slice(1, n - 1)
+    if periodic:
+        # The kernel's flux[i] is face i+1 with the seam (face 0) last.
+        flux = jnp.roll(flux, 1, axis=0) * mw if want_flux else None
+        em = em * mw
+        tf = jnp.zeros_like(em)  # a ring has no end faces
+        inner = slice(None)
+    else:
+        # advection.cpp:576,585 -- air-mass flux to tracer-mass flux. Applied
+        # BEFORE ALPHA consumes the two boundary fluxes.
+        first, last = _boundary_fluxes(flux, n, mw)
+        flux = flux * mw if want_flux else None
+        em = em * mw
+        tf = first - last  # C XTF += XFLX(1) - XFLX(IM)
+        inner = slice(1, n - 1)
     state = q_hi.dtype
     term = (p2m * mw / xmsf2).astype(accum)
     qn_hi = qn[inner].astype(state)
@@ -229,6 +253,7 @@ def _vertical_sweep(
     ps0_hi=None,
     ps1_hi=None,
     unroll=None,
+    extremum_width=None,
 ):
     """The vertical direction. Differs from :func:`_horizontal_sweep` in the
     flux conversion (``P2M*FMWL/XMSF**2`` rather than just ``FMWL``), in where
@@ -238,7 +263,18 @@ def _vertical_sweep(
     q_hi = q if q_hi is None else q_hi
     ps0_hi = ps0 if ps0_hi is None else ps0_hi
     ps1_hi = ps1 if ps1_hi is None else ps1_hi
-    qn, em, flux = vadvct(q, w, dz0, ps0, ps1, zps, dt, return_flux=want_flux, unroll=unroll)
+    qn, em, flux = vadvct(
+        q,
+        w,
+        dz0,
+        ps0,
+        ps1,
+        zps,
+        dt,
+        return_flux=want_flux,
+        unroll=unroll,
+        extremum_width=extremum_width,
+    )
 
     conv = p2m * mw / xmsf2  # advection.cpp:698
     first, last = _boundary_fluxes(flux, n, conv, vertical=True)
@@ -277,6 +313,8 @@ def advect3d(
     g_flux=None,
     unroll=None,
     nsub_vertical=1,
+    extremum_width=None,
+    periodic_x=False,
 ):
     """One 3-D advection step for every tracer at once.
 
@@ -352,6 +390,19 @@ def advect3d(
         its own ``dt/nsub_vertical`` and every sweep is as mass-consistent as the single one.
         ``diag.zflux``, ``em[2]`` and ``tf[2]`` are sums over the sweeps and ``alpha_max[2]``
         their maximum, so the mass budget reads as before.
+    extremum_width : float, optional
+        ``None`` (default): Walcek's yes/no near-extremum rule, REAM's, bit for bit. A number
+        (:data:`~mint.GRADUAL_WIDTH`, 0.25, is the tested one): the gradual rule of
+        :func:`~mint.advection.face_value.extremum_weights`, which removes the steady-state
+        jitter of a standing maximum and the round-off flicker beside a uniform background. Used by all three sweeps.
+    periodic_x : bool
+        ``False`` (default): REAM's domain, columns ``0`` and ``nx-1`` are boundary cells.
+        ``True``: ``x`` is a ring, column ``nx-1`` beside column ``0``, as on a grid that goes
+        once around a latitude band. There are then no west and east boundary cells: every
+        ``x`` is advected in all three sweeps, and the ``y`` rings and the top layers are as
+        before. ``met.ub`` keeps its shape; ``ub[0]`` is the face between columns ``nx-1`` and
+        ``0`` and ``ub[nx]``, the same face, is not read. ``diag.xflux[0]`` is the flux through
+        that face and ``diag.tf[0]`` is zero. See :func:`~mint.mint`.
 
     Returns
     -------
@@ -389,7 +440,9 @@ def advect3d(
 
     # Pressure fields stay in the met dtype for the mass sums; `lo` makes the
     # working-precision copies the kernels see.
-    tpsx, tpsy, tpsz = pressure_pre_update(met, grid, dt, area_weighted=area_weighted)
+    tpsx, tpsy, tpsz = pressure_pre_update(
+        met, grid, dt, area_weighted=area_weighted, periodic_x=periodic_x
+    )
     g_flux = g_p2m if g_flux is None else g_flux
     lo = (lambda a: jnp.asarray(a, work)) if split else (lambda a: a)
     q_w = jnp.asarray(q, work) if split else q
@@ -397,7 +450,9 @@ def advect3d(
     # qn) comes back wider than the state the kernel was handed.
     dt_w = jnp.asarray(dt, work)
 
-    xs, ys = slice(1, nx - 1), slice(1, ny - 1)
+    # The columns transport updates: REAM's interior, or every x on a ring.
+    xs = slice(0, nx) if periodic_x else slice(1, nx - 1)
+    ys = slice(1, ny - 1)
     ks = slice(topk, nz)  # C K = KBx..KE with KBx = TOPK+1, KE = KX
 
     xflux = yflux = zflux = None
@@ -433,11 +488,13 @@ def advect3d(
         ps1_hi=_met(tpsx[:, ys, ks], 0),
         g_flux=g_flux,
         unroll=unroll,
+        extremum_width=extremum_width,
+        periodic=periodic_x,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(q_i)
     if fluxes:
-        xflux = xflux.at[1:nx, ys, ks, :].set(flux)
+        xflux = xflux.at[(0 if periodic_x else 1) : nx, ys, ks, :].set(flux)
     em_x, tf_x, a_x = reduce(em, tf, alpha)
 
     # ------------------------------------------------------------------ y
@@ -460,6 +517,7 @@ def advect3d(
         ps1_hi=_met(tpsy[xs, :, ks], 1),
         g_flux=g_flux,
         unroll=unroll,
+        extremum_width=extremum_width,
     )
     if ifhadv:
         q = q.at[xs, ys, ks, :].set(jnp.moveaxis(q_i, 0, 1))
@@ -503,6 +561,7 @@ def advect3d(
             ps0_hi=_met(ps0_z, 2),
             ps1_hi=_met(ps1_z, 2),
             unroll=unroll,
+            extremum_width=extremum_width,
         )
         q = q.at[xs, ys, 1:nz, :].set(jnp.moveaxis(q_i, 0, 2))
         if fluxes:

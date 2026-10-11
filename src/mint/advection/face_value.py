@@ -64,7 +64,19 @@ def default_tridiag_unroll(n: int) -> int:
     return int(n) if n <= TRIDIAG_FULL_UNROLL_MAX else SCAN_UNROLL
 
 
+#: Width of the gradual near-extremum rule that has been tested (``extremum_width=GRADUAL_WIDTH``
+#: on :func:`~mint.mint`, :func:`~mint.advect3d` and the two kernels). See :func:`extremum_weights`.
+GRADUAL_WIDTH = 0.25
+
+#: Slopes smaller than this fraction of the local value count as flat in the gradual rule, so
+#: that round-off on a uniform background cannot decide a weight. Far above float32 round-off
+#: (1e-7) and far below any gradient that matters.
+GRADUAL_FLAT = 1e-5
+
+
 __all__ = [
+    "GRADUAL_FLAT",
+    "GRADUAL_WIDTH",
     "SCAN_UNROLL",
     "TRIDIAG_FULL_UNROLL_MAX",
     "bracket",
@@ -72,6 +84,7 @@ __all__ = [
     "default_tridiag_unroll",
     "default_unroll",
     "extremum_flags",
+    "extremum_weights",
     "face_value",
     "mass_change",
     "upwind_bounds",
@@ -135,8 +148,10 @@ def face_value(q_c, q_up, q_dn, x1, imxmn_up, imxmn_dn):
     x1 : array
         Courant number of the outflow face, always non-negative (the negative
         sweep passes ``dt*|u|/dx``).
-    imxmn_up, imxmn_dn : array of bool
-        Local-extremum flags of those same two neighbours.
+    imxmn_up, imxmn_dn : array of bool, or of float
+        Local-extremum flags of those same two neighbours (Walcek's yes/no rule, from
+        :func:`extremum_flags`), or their weights in ``[0, 1]`` (the gradual rule, from
+        :func:`extremum_weights`). The dtype selects the rule.
 
     Notes
     -----
@@ -157,8 +172,17 @@ def face_value(q_c, q_up, q_dn, x1, imxmn_up, imxmn_dn):
     arithmetic stays in the input dtype throughout, which is the intended
     behaviour for a float32 GPU path and costs about one ulp per operation
     against the C reference.
+
+    With weights instead of flags the two overwrites become two blends in the same order,
+    ``coef = 1 + w_up*(k_up - 1)`` and then ``coef += w_dn*(k_dn - coef)``, so weights of
+    exactly 0 and 1 give the C's coefficients and its precedence, and everything in between
+    is continuous.
     """
     x1n = (1.0 - x1) * (q_dn - q_up) / 4.0
+    if jnp.asarray(imxmn_dn).dtype != jnp.bool_:
+        coef = 1.0 + imxmn_up * (jnp.maximum(1.5, 1.2 + 0.6 * x1) - 1.0)
+        coef = coef + imxmn_dn * ((1.75 - 0.45 * x1) - coef)
+        return bracket(q_c + coef * x1n, q_c, q_dn)
     coef = jnp.where(
         imxmn_dn,
         1.75 - 0.45 * x1,
@@ -167,8 +191,11 @@ def face_value(q_c, q_up, q_dn, x1, imxmn_up, imxmn_dn):
     return bracket(q_c + coef * x1n, q_c, q_dn)
 
 
-def extremum_flags(q, first, last):
+def extremum_flags(q, first, last, width=None):
     """``IMXMN`` over cells ``first..last`` inclusive, zero-based.
+
+    With ``width`` given this returns :func:`extremum_weights` instead, the gradual rule;
+    ``None`` (default) is Walcek's and REAM's yes/no flag, bit for bit.
 
     Mirrors ``advection.cpp:66`` / ``advection.cpp:210``. Cells outside the
     swept range keep the array's ``false`` initialisation, which matters: the
@@ -177,11 +204,63 @@ def extremum_flags(q, first, last):
 
     Returns an array of the same leading length as ``q``.
     """
+    if width is not None:
+        return extremum_weights(q, first, last, width)
     q_c = q[first : last + 1]
     q_m = q[first - 1 : last]
     q_p = q[first + 1 : last + 2]
     inner = (q_c >= jnp.maximum(q_m, q_p)) | (q_c <= jnp.minimum(q_m, q_p))
     return _pad_to(inner, q.shape, first, last, fill=False)
+
+
+def extremum_weights(q, first, last, width=GRADUAL_WIDTH, flat=GRADUAL_FLAT):
+    """The gradual form of ``IMXMN``: how much of a local extremum each cell is, in ``[0, 1]``.
+
+    **A deliberate deviation from Walcek and REAM, off by default.** Walcek's rule is a yes/no
+    test, and the two cells beside a flagged cell change their face-value coefficient from 1.0
+    to 1.5 or ``1.75 - 0.45*x1`` all at once. Where a maximum sits between two cells, a
+    difference of 1e-4 between them therefore decides a change of a few percent, and under a
+    steady wind and source the field never settles: it ends in a cycle of some tens of steps,
+    1e-3 of the plume's peak per step (the README, "A steady-state jitter"). On a uniform
+    background the flag of the cell next to a plume is decided by round-off, with the same
+    effect. Sub-steps, precision and the form of the diffusion do not remove either.
+
+    Here the flag is replaced by a weight that follows the two one-sided slopes of the cell,
+    ``d1 = q[i] - q[i-1]`` and ``d2 = q[i+1] - q[i]``. With
+
+        s = d1*d2 / max(|d1|, |d2|)**2      (-1 symmetric peak, 0 one side flat, +1 straight slope)
+
+    the weight is ``clip(0.5 - s/(2*width), 0, 1)``: 1 for a clear extremum (the smaller
+    slope at least ``width`` of the larger, opposite in sign), 0 for a clearly monotone cell
+    (at least ``width`` of the larger, same sign), 0.5 where one side is flat, and linear in
+    between. Slopes below ``flat`` times the local value count as zero, so a uniform stretch
+    has weight 0.5 whatever its round-off. :func:`face_value` blends Walcek's coefficients
+    with the weights, so the scheme is Walcek's wherever cells are clearly one or the other
+    and continuous in the mixing ratio everywhere.
+
+    ``width`` trades the two ends: measured on one line of cells with a standing hump,
+    0.25 and 0.4 never ended in a cycle (1505 cases each), 0.15 did in 6 and 0.1 in 65;
+    moving shapes are closest to Walcek's at 0.25, the tested value
+    (:data:`GRADUAL_WIDTH`). A ramp on one side of the tie only does not cure the cycle.
+
+    ``s`` does not change when ``q`` is scaled, so it is formed from slopes normalised by a
+    scale that is held constant under differentiation: the value is the same, and the
+    derivative stays finite for mixing ratios near the 1e-25 floor in float32, where
+    ``1/max(|d1|, |d2|)**2`` itself would overflow.
+
+    Returns an array of ``q``'s dtype and leading length; cells outside ``first..last`` get 0,
+    as the flags get ``False``.
+    """
+    q_c = q[first : last + 1]
+    q_m = q[first - 1 : last]
+    q_p = q[first + 1 : last + 2]
+    d1, d2 = q_c - q_m, q_p - q_c
+    level = jnp.maximum(jnp.abs(q_c), jnp.maximum(jnp.abs(q_m), jnp.abs(q_p)))
+    big = jnp.maximum(jnp.abs(d1), jnp.abs(d2)) + flat * level + jnp.finfo(q.dtype).tiny
+    unit = lax.stop_gradient(1.0 / big)
+    s = (d1 * unit) / (big * unit) * ((d2 * unit) / (big * unit))
+    inner = jnp.clip(0.5 - s / (2.0 * width), 0.0, 1.0)
+    return _pad_to(inner, q.shape, first, last, fill=0.0)
 
 
 def upwind_bounds(q, u, first, last):
