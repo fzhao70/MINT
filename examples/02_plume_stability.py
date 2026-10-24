@@ -43,6 +43,7 @@ import argparse
 import os
 import time
 
+import figstyle as fs
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -245,27 +246,27 @@ def _plot(results, nsteps):
         "interpolation": "nearest",
     }
 
-    # --- wind x diffusivity, mid-level source
-    fig, axes = plt.subplots(len(WINDS), len(KZ_MAX), figsize=(13, 7.5), dpi=110)
-    fig.patch.set_facecolor("white")
+    # --- wind x diffusivity, mid-level source: discrete classes, half a decade wide
+    cmap, norm_d = fs.discrete(fs.log_levels(1e-4, 10.0, per_decade=2), "magma", extend="min")
+    kwd = {"origin": "upper", "aspect": "auto", "cmap": cmap, "norm": norm_d}
+    fig = fs.figure(width=fs.FULL, height=120 * fs.MM)
+    axes = fig.subplots(len(WINDS), len(KZ_MAX), sharex=True, sharey=True)
     for i, u in enumerate(WINDS):
         for j, kz in enumerate(KZ_MAX):
             ax = axes[i, j]
-            im = ax.imshow(xz(results[(u, kz)], 1), **kw)
-            ax.plot([SOURCE_I], [SOURCE_K[1]], "c+", ms=9, mew=1.6)
-            if i == 0:
-                ax.set_title(f"Kz = {kz:g} m$^2$/s", fontsize=11)
+            im = ax.imshow(xz(results[(u, kz)], 1), **kwd)
+            ax.plot([SOURCE_I], [SOURCE_K[1]], "+", color=fs.SKY, ms=6, mew=1.0)
+            fs.panel_label(
+                ax, len(KZ_MAX) * i + j, f"u = {u:g} m s$^{{-1}}$, Kz = {kz:g} m$^2$ s$^{{-1}}$"
+            )
+            ax.spines["top"].set_visible(True)
+            ax.spines["right"].set_visible(True)
             if j == 0:
-                ax.set_ylabel(f"u = {u:g} m/s\nlayer (0 = top)", fontsize=10)
-            ax.set_xticks([]) if i < len(WINDS) - 1 else ax.set_xlabel("x (cells)")
-    fig.colorbar(im, ax=axes, fraction=0.02, pad=0.02, label="mixing ratio (arbitrary)")
-    fig.suptitle(
-        "Steady-state plume from a constant mid-level source: wind speed vs vertical diffusivity",
-        fontsize=12,
-    )
-    p = os.path.join(OUT, "plume_wind_kz.png")
-    fig.savefig(p, bbox_inches="tight")
-    plt.close(fig)
+                ax.set_ylabel("layer (0 = top)")
+            if i == len(WINDS) - 1:
+                ax.set_xlabel("x (cells)")
+    fs.colourbar(fig, im, list(axes.ravel()), "mixing ratio (arbitrary units)", shrink=0.8)
+    p = fs.save(fig, os.path.join(OUT, "plume_wind_kz.png"))
     print(f"\nwrote {p}")
 
     # --- source height, baseline conditions

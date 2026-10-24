@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import time
 
+import figstyle as fs
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -220,25 +221,27 @@ def _animate(frames, frame_steps, omega):
 
     # static montage: the same run at quarter-revolution intervals
     picks = [0, len(frames) // 4, len(frames) // 2, 3 * len(frames) // 4, len(frames) - 1]
-    fig2, axes = plt.subplots(1, len(picks), figsize=(3.0 * len(picks), 3.4), dpi=110)
-    fig2.patch.set_facecolor("white")
-    for axp, k in zip(axes, picks):
-        axp.imshow(
-            frames[k].T, origin="lower", cmap="magma", vmin=0.0, vmax=1.0, interpolation="nearest"
-        )
+    cmap, norm = fs.discrete(np.linspace(0.0, 1.0, 11), "magma", extend="neither")
+    fig2 = fs.figure(width=fs.FULL, height=50 * fs.MM)
+    axes = fig2.subplots(1, len(picks), sharey=True)
+    for k, (axp, idx) in enumerate(zip(axes, picks)):
+        im2 = axp.imshow(frames[idx].T, origin="lower", cmap=cmap, norm=norm)
         axp.add_patch(
-            plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.7, ls=":", alpha=0.5)
+            plt.Circle((c, c), RADIUS, fill=False, color="white", lw=0.5, ls=":", alpha=0.6)
         )
-        axp.set_title(f"{frame_steps[k] / NSTEPS:.2f} rev", fontsize=10)
-        axp.set_xticks([])
-        axp.set_yticks([])
-    fig2.suptitle(
-        "Surface level, solid-body rotation: cone (top) and slotted cylinder (bottom)", fontsize=11
-    )
-    fig2.tight_layout()
-    mpath = os.path.join(OUT, "rotation_montage.png")
-    fig2.savefig(mpath, bbox_inches="tight")
-    plt.close(fig2)
+        fs.panel_label(axp, k, f"{frame_steps[idx] / NSTEPS:.2f} rev")
+        axp.set_xlim(-0.5, N - 0.5)
+        axp.set_ylim(-0.5, N - 0.5)
+        axp.set_xticks([0, 20, 40, 60, 80])
+        axp.set_xlabel("x (cells)")
+        axp.spines["top"].set_visible(True)
+        axp.spines["right"].set_visible(True)
+    axes[0].set_yticks([0, 20, 40, 60, 80])
+    axes[0].set_ylabel("y (cells)")
+    for axp in axes[1:]:
+        axp.tick_params(labelleft=False)
+    fs.colourbar(fig2, im2, list(axes), "mixing ratio (arbitrary units)", shrink=0.8, pad=0.015)
+    mpath = fs.save(fig2, os.path.join(OUT, "rotation_montage.png"))
     print(f"wrote {mpath}")
 
 

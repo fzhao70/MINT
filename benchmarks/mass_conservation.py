@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import itertools
 import os
 import time
 
@@ -417,157 +416,77 @@ def report(closed, opened, adv_only, days):
 
 
 # ------------------------------------------------------------------ plots
-COLORS = {"default": "#2a78d6", "all float64": "#eb6834", "float32 state": "#1baf7a"}
+COLORS = {"default": "#0072B2", "all float64": "#D55E00", "float32 state": "#009E73"}
 MARKERS = {"default": "o", "all float64": "s", "float32 state": "^"}
-INK, INK2, GRID_INK, SURF = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 
 
-def _style(ax):
-    ax.set_facecolor(SURF)
-    ax.grid(True, color=GRID_INK, linewidth=0.6)
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    for s in ("left", "bottom"):
-        ax.spines[s].set_color(INK2)
-        ax.spines[s].set_linewidth(0.6)
-    ax.tick_params(colors=INK2, labelsize=8.5)
+def _figstyle():
+    import sys
+
+    sys.path.insert(
+        0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+    )
+    import figstyle as fs
+
+    return fs
 
 
 def plot(closed, opened, days):
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    fs = _figstyle()
 
     d = np.arange(1, days + 1)
     every = max(1, days // 10)
     eps = np.finfo(np.float64).eps
-    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.3), dpi=150)
-    fig.patch.set_facecolor(SURF)
-
+    fig = fs.figure(width=fs.FULL, height=62 * fs.MM)
+    axes = fig.subplots(1, 2)
     panels = (
-        (
-            axes[0],
-            closed,
-            lambda r: np.abs(r["mass"] - r["m0"]) / r["m0"],
-            "|relative mass drift|, worst of 4 tracers",
-            "(a) Closed domain: drift from the initial mass",
-        ),
-        (
-            axes[1],
-            opened,
-            lambda r: np.abs(r["res"]) / r["gross"],
-            "|cumulative budget residual| / cumulative flux",
-            "(b) Open domain: mass change vs boundary flux + source",
-        ),
-    )
-    for ax, runs, metric, ylab, title in panels:
-        ends = []
-        for name, r in runs.items():
+        (axes[0], closed, lambda r: np.abs(r["mass"] - r["m0"]) / r["m0"],
+         "relative mass drift (worst of 4 tracers)", "closed domain"),
+        (axes[1], opened, lambda r: np.abs(r["res"]) / r["gross"],
+         "budget residual / cumulative flux", "open domain"),
+    )  # fmt: skip
+    for k, (ax, runs, metric, ylab, name) in enumerate(panels):
+        for cfg, r in runs.items():
             e = np.maximum(metric(r).max(axis=1), 1e-18)
-            ax.plot(
-                d,
-                e,
-                color=COLORS[name],
-                linewidth=1.8,
-                label=name,
-                marker=MARKERS[name],
-                markevery=every,
-                markersize=5,
-                markeredgecolor=SURF,
-                markeredgewidth=1.0,
-            )
-            ends.append(e[-1])
-        # end labels, nudged apart when two lines finish close together
-        order = np.argsort(ends)
-        dy = np.zeros(len(ends))
-        for a, b in itertools.pairwise(order):
-            if np.log10(ends[b]) - np.log10(ends[a]) < 0.6:
-                dy[a] -= 5
-                dy[b] += 5
-        for v, off in zip(ends, dy):
-            ax.annotate(
-                f"{v:.0e}",
-                (d[-1], v),
-                xytext=(5, off),
-                textcoords="offset points",
-                va="center",
-                fontsize=8,
-                color=INK2,
-            )
-        ax.axhline(eps, color=INK2, linewidth=0.8)
-        ax.annotate(
-            "float64 epsilon",
-            (d[0], eps),
-            xytext=(2, 3),
-            textcoords="offset points",
-            fontsize=7.5,
-            color=INK2,
-        )
+            ax.plot(d, e, color=COLORS[cfg], label=cfg, marker=MARKERS[cfg], markevery=every,
+                    markersize=3, markeredgecolor="white", markeredgewidth=0.4)  # fmt: skip
+        ax.axhline(eps, color=fs.GREY, linewidth=0.5, linestyle="--")
+        ax.annotate("float64 machine epsilon", (d[0], eps), xytext=(2, -7),
+                    textcoords="offset points", fontsize=6, color=fs.GREY)  # fmt: skip
         ax.set_yscale("log")
         ax.set_ylim(1e-18, 1e-1)
-        ax.set_xlim(0, days * 1.12)
-        ax.set_xlabel("model time (days)", fontsize=9.5, color=INK)
-        ax.set_ylabel(ylab, fontsize=9.5, color=INK)
-        ax.set_title(title, fontsize=10, loc="left", color=INK)
-        _style(ax)
-    axes[1].legend(frameon=False, fontsize=8.5, loc="upper left", labelcolor=INK)
-    fig.text(
-        0.01,
-        0.005,
-        f"{NX}x{NY}x{NZ} grid, dx = {DX / 1e3:.0f} km, dt = {DT:.0f} s, "
-        f"{days * STEPS_PER_DAY:,} full mint steps (advection + Kz diffusion); "
-        "non-divergent 3-D flow. benchmarks/mass_conservation.py",
-        fontsize=7.5,
-        color=INK2,
-    )
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
-    path = os.path.join(OUT, "mass_conservation.png")
-    fig.savefig(path, facecolor=SURF)
-    plt.close(fig)
-    print(f"wrote {path}")
+        ax.set_xlim(0, days)
+        ax.set_xlabel("model time (days)")
+        ax.set_ylabel(ylab + " (1)")
+        fs.panel_label(ax, k, name)
+    axes[1].legend(loc="upper left")
+    print(f"wrote {fs.save(fig, os.path.join(OUT, 'mass_conservation.png'))}")
 
 
 def plot_fields(q0, q1, label):
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    fs = _figstyle()
 
     kmid = NZ // 2
-    fig, axes = plt.subplots(2, 3, figsize=(10.5, 6.6), dpi=150)
-    fig.patch.set_facecolor(SURF)
+    fig = fs.figure(width=fs.FULL, height=118 * fs.MM)
+    axes = fig.subplots(2, 3)
+    lin = fs.discrete(np.linspace(0.0, 1.0, 11), "viridis")
+    log = fs.discrete(np.arange(-12, 1, 2), "viridis")
     for t in range(3):
         for row, (q, when) in enumerate(((q0, "initial"), (q1, label))):
             ax = axes[row, t]
             f = q[1:-1, 1:-1, kmid if t != 2 else NZ - 2, t].T
-            if t == 2:
-                im = ax.imshow(
-                    np.log10(np.maximum(f, 1e-13)), origin="lower", cmap="Blues", vmin=-12, vmax=0
-                )
-            else:
-                im = ax.imshow(f, origin="lower", cmap="Blues", vmin=0, vmax=1)
+            cmap, norm = log if t == 2 else lin
+            im = ax.pcolormesh(
+                np.log10(np.maximum(f, 1e-13)) if t == 2 else f, cmap=cmap, norm=norm
+            )
+            ax.set_aspect("equal")
             ax.set_xticks([])
             ax.set_yticks([])
-            for s in ax.spines.values():
-                s.set_color(GRID_INK)
-            ax.set_title(f"{TRACERS[t]}: {when}", fontsize=9, color=INK, loc="left")
+            fs.panel_label(ax, 3 * row + t, f"{TRACERS[t]}, {when}")
             if row == 1:
-                cb = fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.05, pad=0.04)
-                cb.ax.tick_params(labelsize=7.5, colors=INK2)
-                cb.set_label("log10 q" if t == 2 else "q", fontsize=8, color=INK2)
-    fig.suptitle(
-        "Closed-domain test, plan view (mid layer; near-surface for the peak)",
-        fontsize=10.5,
-        color=INK,
-        x=0.01,
-        ha="left",
-    )
-    fig.tight_layout()
-    path = os.path.join(OUT, "closed_domain_fields.png")
-    fig.savefig(path, facecolor=SURF)
-    plt.close(fig)
-    print(f"wrote {path}")
+                fs.colourbar(fig, im, ax, "log10 q (1)" if t == 2 else "q (1)",
+                             orientation="horizontal", shrink=0.9)  # fmt: skip
+    print(f"wrote {fs.save(fig, os.path.join(OUT, 'closed_domain_fields.png'))}")
 
 
 def _save(path, closed, opened, adv_only):

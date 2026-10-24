@@ -43,6 +43,7 @@ import argparse
 import csv
 import gc
 import os
+import sys
 import time
 
 import jax
@@ -50,6 +51,9 @@ import jax.numpy as jnp
 import numpy as np
 
 import mint
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples"))
+import figstyle as fs
 
 DT = 300.0
 NZ = 35
@@ -285,25 +289,12 @@ def cpu_name():
 
 
 # --------------------------------------------------------------------- plots
-# Categorical slots 1-3 of the reference palette (blue, orange, aqua) carry the
-# component; the platform is carried by line style and marker fill, so identity
-# never rests on colour alone.
-COLOR = {"mint": "#2a78d6", "advection": "#eb6834", "diffusion": "#1baf7a"}
+# Okabe-Ito colours carry the component; the platform is carried by line style and marker
+# fill, so identity never rests on colour alone.
+COLOR = {"mint": fs.BLUE, "advection": fs.VERMILLION, "diffusion": fs.GREEN}
 MARKER = {"mint": "o", "advection": "s", "diffusion": "^"}
 LABEL = {"mint": "full step (mint)", "advection": "advection", "diffusion": "Kz diffusion"}
-INK, INK2, GRID_INK, SURF = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
-
-
-def _style_axes(ax):
-    ax.set_facecolor(SURF)
-    ax.grid(True, which="major", color=GRID_INK, linewidth=0.6)
-    ax.grid(True, which="minor", color=GRID_INK, linewidth=0.3, alpha=0.6)
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    for s in ("left", "bottom"):
-        ax.spines[s].set_color(INK2)
-        ax.spines[s].set_linewidth(0.6)
-    ax.tick_params(colors=INK2, labelsize=8.5)
+GREY = "#52514e"
 
 
 # Tracer counts at or above this ran with the state outside the device's memory
@@ -317,16 +308,14 @@ def _series(rows, kind, xkey):
     return {x[xkey]: x for x in r}
 
 
-def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
+def _plot(gpu, cpu, xkey, xlabel, path, top_ticks=None):
     import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
+    from matplotlib.ticker import FixedLocator, NullFormatter
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.4), dpi=150)
-    fig.patch.set_facecolor(SURF)
-    ends = []
+    fig = fs.figure(width=fs.FULL, aspect=0.47 if top_ticks else 0.43)
+    ax1, ax2 = fig.subplots(1, 2)
+    ringed = False
     for kind in KINDS:
         for rows, dev in ((gpu, "GPU"), (cpu, "CPU")):
             s = _series(rows, kind, xkey)
@@ -342,11 +331,11 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
             line = dict(
                 color=COLOR[kind],
                 marker=MARKER[kind],
-                markersize=5,
-                linewidth=1.8 if gpu_dev else 1.3,
-                markerfacecolor=COLOR[kind] if gpu_dev else SURF,
-                markeredgecolor=SURF if gpu_dev else COLOR[kind],
-                markeredgewidth=1.0 if gpu_dev else 1.2,
+                markersize=3.5,
+                linewidth=1.0,
+                markerfacecolor=COLOR[kind] if gpu_dev else "white",
+                markeredgecolor="white" if gpu_dev else COLOR[kind],
+                markeredgewidth=0.4 if gpu_dev else 0.8,
             )
             ax1.plot(x[~mb], t[~mb], linestyle="-" if gpu_dev else "--", **line)
             if mb.any():
@@ -355,18 +344,17 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
                 ax1.plot(x[mb], t[mb], linestyle="none", alpha=MB_ALPHA, **line)
             ring = chunked & ~mb
             if ring.any():
+                ringed = True
                 ax1.plot(
                     x[ring],
                     t[ring],
                     linestyle="none",
                     marker="o",
-                    markersize=10,
+                    markersize=7,
                     markerfacecolor="none",
                     markeredgecolor=COLOR[kind],
-                    markeredgewidth=0.8,
+                    markeredgewidth=0.5,
                 )
-            if kind == "mint":
-                ends.append((x[-1], t[-1], dev, bool(mb[-1])))
 
         # GPU speed-up where both platforms measured the same case
         sg, sc = _series(gpu, kind, xkey), _series(cpu, kind, xkey)
@@ -377,9 +365,10 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
             line = dict(
                 color=COLOR[kind],
                 marker=MARKER[kind],
-                markersize=5,
-                linewidth=1.8,
-                markeredgecolor=SURF,
+                markersize=3.5,
+                linewidth=1.0,
+                markeredgecolor="white",
+                markeredgewidth=0.4,
             )
             ax2.plot(common[~mb], su[~mb], label=LABEL[kind], **line)
             if mb.any():
@@ -388,20 +377,10 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
                     common[k0:], su[k0:], linestyle=":", alpha=MB_ALPHA, **{**line, "marker": None}
                 )
                 ax2.plot(common[mb], su[mb], linestyle="none", alpha=MB_ALPHA, **line)
-            ax2.annotate(
-                f"{su[-1]:.0f}x",
-                (common[-1], su[-1]),
-                xytext=(6, 0),
-                textcoords="offset points",
-                va="center",
-                fontsize=8,
-                color=INK2,
-                alpha=MB_ALPHA if mb[-1] else 1.0,
-            )
 
     if xkey == "nt" and any(r["nt"] >= MEMBOUND_NT for r in gpu + cpu):
         for ax in (ax1, ax2):
-            ax.axvspan(MEMBOUND_NT / 1.45, MEMBOUND_NT * 1.45, color=INK2, alpha=0.07, lw=0)
+            ax.axvspan(MEMBOUND_NT / 1.45, MEMBOUND_NT * 1.45, color=GREY, alpha=0.1, lw=0)
             ax.text(
                 MEMBOUND_NT,
                 0.02,
@@ -409,115 +388,74 @@ def _plot(gpu, cpu, xkey, xlabel, title, path, top_ticks=None):
                 transform=ax.get_xaxis_transform(),
                 ha="center",
                 va="bottom",
-                fontsize=7,
-                color=INK2,
+                fontsize=6,
+                color=GREY,
             )
-
-    for xe, te, dev, is_mb in ends:
-        txt = f"{te / 1e3:.1f} s" if te >= 1e3 else f"{te:.0f} ms"
-        how = (" (streamed)" if dev == "GPU" else " (chunked)") if is_mb else ""
-        ax1.annotate(
-            f"{dev} {txt}{how}",
-            (xe, te),
-            xytext=(6, 0),
-            textcoords="offset points",
-            va="center",
-            fontsize=8,
-            color=INK2,
-        )
 
     for ax in (ax1, ax2):
         ax.set_xscale("log")
-        _style_axes(ax)
-        ax.set_xlabel(xlabel, fontsize=9.5, color=INK)
-    ax1.set_yscale("log")
-    ax2.set_yscale("log")
-    ax1.set_ylabel("wall-clock time per step (ms)", fontsize=9.5, color=INK)
-    ax2.set_ylabel("GPU speed-up (CPU time / GPU time)", fontsize=9.5, color=INK)
-    from matplotlib.ticker import FixedLocator, NullFormatter
-
+        ax.set_yscale("log")
+        ax.set_xlabel(xlabel)
+        ax.spines["top"].set_visible(False)
+    ax1.set_ylabel("wall-clock time per step (ms)")
+    ax2.set_ylabel("GPU speed-up, CPU time / GPU time (1)")
     ax2.yaxis.set_major_locator(FixedLocator([1, 2, 5, 10, 20, 50, 100]))
-    ax2.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}x"))
+    ax2.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
     ax2.yaxis.set_minor_formatter(NullFormatter())
-    ax1.set_title("(a) Runtime of one 300 s step", fontsize=10, color=INK, loc="left")
-    ax2.set_title("(b) GPU speed-up over the CPU", fontsize=10, color=INK, loc="left")
+    fs.panel_label(ax1, 0, inside=True)
+    fs.panel_label(ax2, 1, inside=True)
     handles = [
         Line2D(
             [],
             [],
             color=COLOR[k],
             marker=MARKER[k],
-            linewidth=1.8,
-            markeredgecolor=SURF,
+            linewidth=1.0,
+            markersize=3.5,
+            markeredgecolor="white",
+            markeredgewidth=0.4,
             label=LABEL[k],
         )
         for k in KINDS
     ]
     handles += [
-        Line2D([], [], color=INK2, linestyle="-", linewidth=1.8, label="GPU"),
+        Line2D([], [], color=GREY, linestyle="-", linewidth=1.0, label="GPU"),
         Line2D(
             [],
             [],
-            color=INK2,
+            color=GREY,
             linestyle="--",
-            linewidth=1.3,
+            linewidth=1.0,
             marker="o",
-            markerfacecolor=SURF,
-            markeredgecolor=INK2,
+            markersize=3.5,
+            markerfacecolor="white",
+            markeredgecolor=GREY,
             label="CPU",
         ),
     ]
-    ax1.legend(handles=handles, frameon=False, fontsize=8, loc="upper left", labelcolor=INK)
+    if ringed:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                color=GREY,
+                linestyle="none",
+                marker="o",
+                markersize=7,
+                markerfacecolor="none",
+                markeredgewidth=0.5,
+                label="GPU, tracer chunks",
+            )
+        )
+    fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), columnspacing=1.2)
     if top_ticks:
         for ax in (ax1, ax2):
             sec = ax.secondary_xaxis("top")
             sec.set_xticks([c for _, c in top_ticks], labels=[lab for lab, _ in top_ticks])
-            sec.tick_params(labelsize=7.5, colors=INK2, length=2)
-    fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
-    gdev = gpu[0]["device"] if gpu else "GPU"
-    cdev = cpu[0]["device"] if cpu else "CPU"
-    fig.text(
-        0.01,
-        0.028,
-        f"GPU: {gdev} (12 GB).  CPU: {cdev} (JAX CPU backend, all "
-        "cores).  float64 state, float32 sweeps and solve; best of 5 timed steps after "
-        "10 warm-ups.",
-        fontsize=7,
-        color=INK2,
-    )
-    fig.text(
-        0.01,
-        0.006,
-        "Ringed: run in tracer chunks to fit GPU memory. The GPU sweeps "
-        "stop at the 12 GB card's limit (250x250 at 52 tracers; 384 tracers at "
-        "150x150x35); CPU cases slower than 10 s per step were not run.",
-        fontsize=7,
-        color=INK2,
-    )
-    bottom = 0.055
-    if xkey == "nt" and any(r["nt"] >= 1000 for r in gpu + cpu):
-        # The 1000-tracer point was added later with --tracers (bench_scaling docstring).
-        fig.text(
-            0.01,
-            -0.016,
-            "Faded, grey band: memory-bound. At 1000 tracers the float64 "
-            "state (6.3 GB) does not fit on the 12 GB card beside the working memory, so "
-            "the GPU streams it from host memory",
-            fontsize=7,
-            color=INK2,
-        )
-        fig.text(
-            0.01,
-            -0.036,
-            "in 63-125-tracer chunks, transfers included (they dominate), "
-            "and the CPU runs 250-tracer chunks to stay within RAM. Best of 3 (GPU) / 2 "
-            "(CPU) timed steps.",
-            fontsize=7,
-            color=INK2,
-        )
-    fig.tight_layout(rect=(0, bottom, 1, 0.95))
-    fig.savefig(path, facecolor=SURF, bbox_inches="tight", pad_inches=0.08)
-    plt.close(fig)
+            sec.tick_params(labelsize=6, length=2, width=0.5)
+            sec.set_xlabel("horizontal grid (cells per side)", fontsize=7)
+            sec.spines["top"].set_linewidth(0.5)
+    fs.save(fig, path)
     print(f"wrote {path}")
 
 
@@ -533,8 +471,7 @@ def plot_all():
             g_gpu,
             g_cpu,
             "cells",
-            f"grid cells (nx = ny, nz = {NZ})",
-            f"Runtime vs grid size  ({NT_GRID_SWEEP} tracers, nz = {NZ}, dt = 300 s)",
+            "number of grid cells (1)",
             os.path.join(OUT, "runtime_vs_grid.png"),
             top_ticks=ticks,
         )
@@ -544,8 +481,7 @@ def plot_all():
             t_gpu,
             t_cpu,
             "nt",
-            "number of tracers",
-            "Runtime vs number of tracers  (grid {}x{}x{}, dt = 300 s)".format(*FIXED_GRID),
+            "number of tracers (1)",
             os.path.join(OUT, "runtime_vs_tracers.png"),
         )
 

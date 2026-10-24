@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -37,6 +38,9 @@ import numpy as np
 from jax import lax
 
 import mint
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples"))
+import figstyle as fs
 
 BIAS = -2.0e-6  # s^-1, extra subsidence (sigma velocity; negative = downward)
 OUT = mc.OUT
@@ -120,73 +124,41 @@ def main():
 
 
 def plot(res):
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    colors = {"consistent": "#2a78d6", "biased w": "#eb6834", "adjusted (adjust_winds)": "#1baf7a"}
+    colours = {
+        "consistent": fs.BLUE,
+        "biased w": fs.VERMILLION,
+        "adjusted (adjust_winds)": fs.GREEN,
+    }
     markers = {"consistent": "o", "biased w": "s", "adjusted (adjust_winds)": "^"}
-    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.0), dpi=150)
-    fig.patch.set_facecolor(mc.SURF)
+    styles = {"consistent": "-", "biased w": "--", "adjusted (adjust_winds)": "-"}
+    fig = fs.figure(width=fs.FULL, aspect=0.4)
+    axes = fig.subplots(1, 2)
     for name, h in res.items():
         # consistent and adjusted coincide: draw the first wide, underneath
         wide = name == "consistent"
         kw = dict(
-            color=colors[name],
+            color=colours[name],
             marker=markers[name],
-            markersize=8 if wide else 5,
-            linewidth=5.0 if wide else 1.8,
-            markeredgecolor=mc.SURF,
+            linestyle=styles[name],
+            markersize=5 if wide else 3,
+            linewidth=3.0 if wide else 1.0,
+            markeredgecolor="white",
+            markeredgewidth=0.4,
             markevery=max(1, len(h) // 10),
             label=name,
             zorder=1 if wide else 3,
         )
         axes[0].plot(h[:, 0], h[:, 1], **kw)
         axes[1].plot(h[:, 0], h[:, 2], **kw)
-        axes[0].annotate(
-            f"{h[-1, 1]:.3f}",
-            (h[-1, 0], h[-1, 1]),
-            xytext=(5, 0),
-            textcoords="offset points",
-            va="center",
-            fontsize=8,
-            color=mc.INK2,
-        )
-    axes[0].set_ylabel("tracer mass / initial", fontsize=9.5, color=mc.INK)
-    axes[0].set_title(
-        "(a) Domain tracer mass (closed domain: exact = 1)", fontsize=10, loc="left", color=mc.INK
-    )
-    axes[1].set_ylabel("share of tracer in the surface layer", fontsize=9.5, color=mc.INK)
-    axes[1].set_title("(b) Tracer reaching the ground", fontsize=10, loc="left", color=mc.INK)
-    for ax in axes:
-        ax.set_xlabel("model time (days)", fontsize=9.5, color=mc.INK)
+    axes[0].set_ylabel("tracer mass / initial mass (1)")
+    axes[1].set_ylabel("share of tracer in the surface layer (1)")
+    for k, ax in enumerate(axes):
+        ax.set_xlabel("model time (days)")
         ax.set_ylim(bottom=0)
-        mc._style(ax)
-    axes[0].set_xlim(0, res["consistent"][-1, 0] * 1.12)
-    axes[1].legend(frameon=False, fontsize=8.5, loc="center right", labelcolor=mc.INK)
-    axes[0].annotate(
-        "consistent and adjusted coincide",
-        (res["consistent"][-1, 0] * 0.5, 1.0),
-        xytext=(0, -14),
-        textcoords="offset points",
-        ha="center",
-        fontsize=8,
-        color=mc.INK2,
-    )
-    fig.text(
-        0.01,
-        0.005,
-        f"Biased w: consistent flow + {BIAS:g} s^-1 subsidence with no "
-        "balancing horizontal divergence. Full mint step, default precision. "
-        "benchmarks/ground_trap.py",
-        fontsize=7.5,
-        color=mc.INK2,
-    )
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
-    path = os.path.join(OUT, "ground_trap.png")
-    fig.savefig(path, facecolor=mc.SURF)
-    plt.close(fig)
+        ax.set_xlim(0, res["consistent"][-1, 0])
+        fs.panel_label(ax, k)
+    axes[1].legend(loc="center right")
+    path = fs.save(fig, os.path.join(OUT, "ground_trap.png"))
     print(f"wrote {path}")
 
 
