@@ -288,6 +288,14 @@ def _vertical_sweep(
     post = (p2m / xmsf2).astype(accum)
     mw_a = jnp.asarray(mw, accum)
     qn_hi = qn[inner].astype(state)
+    if jnp.dtype(accum).itemsize > jnp.dtype(q.dtype).itemsize:
+        # A cell with no flow through either face and an unchanged layer thickness is
+        # unchanged. The float32 kernel still returns it a ULP off (q*ps0/ps1 rounds twice,
+        # and q itself was rounded on the way in); ALPHA then spreads that error over the
+        # column, i.e. moves mass between layers. Keep the float64 state instead. Skipped when
+        # accumulating in the sweep precision (accum_dtype=float32), REAM's own arithmetic.
+        idle = ((w[:-1] == 0) & (w[1:] == 0) & (ps0 == ps1))[inner]
+        qn_hi = jnp.where(idle, q_hi[inner], qn_hi)
     cms0 = jnp.sum(ps0_hi[inner].astype(accum) * q_hi[inner].astype(accum) * mw_a, axis=0) * post
     cms1 = jnp.sum(ps1_hi[inner].astype(accum) * qn_hi.astype(accum) * mw_a, axis=0) * post
     alpha = _alpha(cms0, cms1, tf, accum)

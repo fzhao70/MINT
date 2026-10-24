@@ -212,7 +212,7 @@ def vadvct(q, w, dz0, ps0, ps1, zps, dt, *, return_flux=True, unroll=None, extre
 
 
 def _still_ends(w, n, flux_first, flux_last):
-    """Zero the two end-face fluxes wherever that face's wind is exactly zero.
+    """Zero the two end-face fluxes wherever that face's wind is zero (to round-off).
 
     **Deliberate deviation from REAM.** A face with ``w >= 0`` takes its flux
     from the forward recurrence, which reaches it as a running sum of every
@@ -225,4 +225,8 @@ def _still_ends(w, n, flux_first, flux_last):
     ``ALPHA`` and the diagnostics read are touched; the cell update is not.
     """
     zero = jnp.zeros_like(flux_first)
-    return (jnp.where(w[1] == 0, zero, flux_first), jnp.where(w[n] == 0, zero, flux_last))
+    tol = jnp.finfo(w.dtype).eps * jnp.abs(w).max(axis=0)  # see walcek_h._still_ends
+    return (
+        jnp.where(jnp.abs(w[1]) <= tol, zero, flux_first),
+        jnp.where(jnp.abs(w[n]) <= tol, zero, flux_last),
+    )

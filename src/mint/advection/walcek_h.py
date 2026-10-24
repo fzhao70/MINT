@@ -359,7 +359,7 @@ def _advect1d_line(
 
 
 def _still_ends(u, n, flux_first, flux_last):
-    """Zero the two end-face fluxes wherever that face's wind is exactly zero.
+    """Zero the two end-face fluxes wherever that face's wind is zero (to round-off).
 
     **Deliberate deviation from REAM.** A face with ``u >= 0`` takes its flux
     from the forward recurrence, a running sum of every upstream cell's mass
@@ -370,7 +370,15 @@ def _still_ends(u, n, flux_first, flux_last):
     vertical kernel, where the surface face makes this matter in every run.
     """
     zero = jnp.zeros_like(flux_first)
-    return (jnp.where(u[1] == 0, zero, flux_first), jnp.where(u[n - 1] == 0, zero, flux_last))
+    # "Still" is judged against the line's own wind scale, not against exactly 0.0: a closed
+    # boundary built from sin(pi) or a stream function leaves ~1e-32, which is not == 0 but
+    # carries no flux. A wind below the working precision's eps times the line maximum moves
+    # less than the float32 chain noise this function exists to remove.
+    tol = jnp.finfo(u.dtype).eps * jnp.abs(u).max(axis=0)
+    return (
+        jnp.where(jnp.abs(u[1]) <= tol, zero, flux_first),
+        jnp.where(jnp.abs(u[n - 1]) <= tol, zero, flux_last),
+    )
 
 
 def _assert_partition(mask_fwd, mask_bwd):
