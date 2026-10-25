@@ -18,7 +18,9 @@ tracer-independent ``pressure_pre_update``, the 3-D driver ``advect3d``
 transport driver ``mint`` (``MINT``) that composes them in REAM's order, and
 ``adjust_winds`` (``ADJUV``/``ADJW``), which makes the winds mass-consistent
 and derives ``wb`` from continuity -- use it on any met that did not come out
-of REAM's own ``INTRDAT``.
+of REAM's own ``INTRDAT``. ``horizontal_diffusivity`` recomputes WRF's
+horizontal eddy diffusivity (2-D Smagorinsky, ``km_opt = 4``) from the winds;
+REAM and MINT have no horizontal diffusion, and nothing in ``mint`` uses it.
 
 Chemistry, convection, lightning and wet deposition are outside this package
 (see ``smvgear`` and ``depconv``).
@@ -47,6 +49,7 @@ __all__ = [
     "AdvectionMet",
     "BoundaryValues",
     "DiffusionMet",
+    "EtaWeights",
     "Grid",
     "TransportDiagnostics",
     "TransportMet",
@@ -59,6 +62,7 @@ __all__ = [
     "check_grid",
     "constant_boundary",
     "diffuse_column",
+    "horizontal_diffusivity",
     "mint",
     "pressure_pre_update",
     "tri_solve",
@@ -91,3 +95,4 @@ from .driver import (
     mint,
 )
 from .grid import P2M_GRAVITY, AdvectionMet, Grid, check_grid
+from .smagorinsky import EtaWeights, horizontal_diffusivity
